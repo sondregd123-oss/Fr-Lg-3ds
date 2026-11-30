@@ -1,0 +1,140 @@
+FireRed 3DS change to pret/pokefirered ce6406d8c2eaf46d543c8a2606de0c3cb1951982:
+port hooks.
+
+The smallest changes the game translation units need to compile for the
+ARM11 under PORTABLE. The m4a_tables.c, bg.c and intro.c changes follow
+Emerald 3DS's patches/pokeemerald/0005-port-hooks.patch (Zallax and
+contributors, https://github.com/ZallaxDev/emerald-3ds, CC BY-NC-SA 4.0);
+every change here is behind PORTABLE, so the GBA build is unchanged.
+
+- src/m4a_tables.c: the jump table names the handlers the portable
+  sequence player renamed (ply_* -> MP2K_event_*, RealClearChain ->
+  MP2KClearChain, ply_xwait -> ply_xcmd_0C). Emerald renames them in
+  place; here a block of #defines maps them under PORTABLE.
+- src/bg.c: IsTileMapOutsideWram skips the IWRAM_END check, as the
+  tilemap buffers are ordinary memory on the 3DS.
+- src/intro.c: the GameCube multiboot copy into EWRAM is left out.
+- src/platform/bios.c (added by 0002): the LZ77/RL decompressors take
+  `const void *` as FireRed's syscall.h declares (Emerald's take
+  `const u32 *`), converting on entry.
+
+diff --git a/src/bg.c b/src/bg.c
+index aa11ae0..654cc6e 100644
+--- a/src/bg.c
++++ b/src/bg.c
+@@ -1207,8 +1207,11 @@ bool32 IsInvalidBg32(u8 bg)
+ 
+ bool32 IsTileMapOutsideWram(u8 bg)
+ {
++#ifndef PORTABLE
++    // On the 3DS the tilemap buffers are ordinary heap memory.
+     if (sGpuBgConfigs2[bg].tilemap > (void *)IWRAM_END)
+         return TRUE;
++#endif
+     if (sGpuBgConfigs2[bg].tilemap == 0x0)
+         return TRUE;
+     return FALSE;
+diff --git a/src/intro.c b/src/intro.c
+index bec0f31..d7ffb59 100644
+--- a/src/intro.c
++++ b/src/intro.c
+@@ -973,11 +973,14 @@ static bool8 SetUpCopyrightScreen(void)
+             {
+                 if (sGcmb.gcmb_field_2 == 2)
+                 {
++#ifndef PORTABLE
++                    // GameCube multiboot: copies the Colosseum program into EWRAM.
+                     if (*(u32 *)(EWRAM_START + 0xAC) == COLOSSEUM_GAME_CODE)
+                     {
+                         CpuCopy16(gMultiBootProgram_PokemonColosseum_Start, (void *)EWRAM_START, 0x28000);
+                         *(u32 *)(EWRAM_START + 0xAC) = COLOSSEUM_GAME_CODE;
+                     }
++#endif
+                     GameCubeMultiBoot_ExecuteProgram(&sGcmb);
+                 }
+             }
+diff --git a/src/m4a_tables.c b/src/m4a_tables.c
+index 286e938..75bbe9c 100644
+--- a/src/m4a_tables.c
++++ b/src/m4a_tables.c
+@@ -1,5 +1,32 @@
+ #include "gba/m4a_internal.h"
+ 
++#ifdef PORTABLE
++// The portable sequence player (src/music_player.c) names these handlers
++// MP2K_event_*; the other ply_* entries keep their names.
++#define ply_fine   MP2K_event_fine
++#define ply_goto   MP2K_event_goto
++#define ply_patt   MP2K_event_patt
++#define ply_pend   MP2K_event_pend
++#define ply_rept   MP2K_event_rept
++#define ply_prio   MP2K_event_prio
++#define ply_tempo  MP2K_event_tempo
++#define ply_keysh  MP2K_event_keysh
++#define ply_voice  MP2K_event_voice
++#define ply_vol    MP2K_event_vol
++#define ply_pan    MP2K_event_pan
++#define ply_bend   MP2K_event_bend
++#define ply_bendr  MP2K_event_bendr
++#define ply_lfos   MP2K_event_lfos
++#define ply_lfodl  MP2K_event_lfodl
++#define ply_mod    MP2K_event_mod
++#define ply_modt   MP2K_event_modt
++#define ply_tune   MP2K_event_tune
++#define ply_port   MP2K_event_port
++#define ply_endtie MP2K_event_endtie
++#define RealClearChain MP2KClearChain
++#define ply_xwait  ply_xcmd_0C
++#endif
++
+ // Some of these functions have different signatures, so we need to make this
+ // an array of void pointers or a struct. It's simpler to just make it an array
+ // for now.
+diff --git a/src/platform/bios.c b/src/platform/bios.c
+index cab352c..0e1cbe6 100644
+--- a/src/platform/bios.c
++++ b/src/platform/bios.c
+@@ -254,8 +254,9 @@ void CpuFastSet(const void *src, void *dst, u32 cnt)
+     }
+ }
+ 
+-void LZ77UnCompVram(const u32 *src_, void *dest_)
++void LZ77UnCompVram(const void *srcArg, void *dest_)
+ {
++    const u32 *src_ = srcArg; // FireRed declares the source as const void *
+     int destSize = 0;
+ #ifdef PORT_BRIDGE
+     u8 *assetBuf = NULL;
+@@ -334,8 +335,9 @@ fail:
+ #endif
+ }
+ 
+-void LZ77UnCompWram(const u32 *src, void *dst)
++void LZ77UnCompWram(const void *srcArg, void *dst)
+ {
++    const u32 *src = srcArg; // FireRed declares the source as const void *
+ #ifdef PORT_BRIDGE
+     u8 *assetBuf = NULL;
+     u32 assetSize = 0;
+@@ -388,8 +390,9 @@ void LZ77UnCompWram(const u32 *src, void *dst)
+ #endif
+ }
+ 
+-void RLUnCompWram(const u32 *src, void *dest)
++void RLUnCompWram(const void *srcArg, void *dest)
+ {
++    const u32 *src = srcArg; // FireRed declares the source as const void *
+     int remaining = CPUReadMemory(src) >> 8;
+     int padding = (4 - remaining) & 0x3;
+     int blockHeader;
+@@ -432,8 +435,9 @@ void RLUnCompWram(const u32 *src, void *dest)
+     }
+ }
+ 
+-void RLUnCompVram(const u32 *src, void *dest)
++void RLUnCompVram(const void *srcArg, void *dest)
+ {
++    const u32 *src = srcArg; // FireRed declares the source as const void *
+     int remaining = CPUReadMemory(src) >> 8;
+     int padding = (4 - remaining) & 0x3;
+     int blockHeader;
