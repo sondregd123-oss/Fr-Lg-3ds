@@ -28,6 +28,9 @@ to an upstream file is behind PORTABLE, so the GBA build is unchanged.
 - src/platform/bios.c (added by 0002): the LZ77/RL decompressors take
   `const void *` as FireRed's syscall.h declares (Emerald's take
   `const u32 *`), converting on entry.
+- src/platform/gba_fast_draw.c (added by 0002): the software renderer
+  takes gIntrTable from main.h (FireRed's is not const) and defines
+  TILE_WIDTH/TILE_HEIGHT, which FireRed's gba/defines.h lacks.
 - src/stub.c (added by 0002): FireRed implements HandleLinkConnection,
   rfu_initializeAPI, InitRFUAPI and the MultiBoot* functions in C,
   which the port builds, so Emerald's stubs for them are removed.
@@ -235,6 +238,24 @@ index cab352c..0e1cbe6 100644
      int remaining = CPUReadMemory(src) >> 8;
      int padding = (4 - remaining) & 0x3;
      int blockHeader;
+diff --git a/src/platform/gba_fast_draw.c b/src/platform/gba_fast_draw.c
+index 952b416..8b67c68 100644
+--- a/src/platform/gba_fast_draw.c
++++ b/src/platform/gba_fast_draw.c
+@@ -30,7 +30,12 @@
+ #define inline_hack
+ #endif
+ 
+-extern void (*const gIntrTable[])(void);
++// FireRed declares gIntrTable (non-const) and has no TILE_WIDTH/TILE_HEIGHT.
++#include "main.h"
++#ifndef TILE_WIDTH
++#define TILE_WIDTH  8
++#define TILE_HEIGHT 8
++#endif
+ 
+ struct scanlineData {
+     uint16_t bgcnts[4];
 diff --git a/src/stub.c b/src/stub.c
 index f464d2f..1147be9 100644
 --- a/src/stub.c

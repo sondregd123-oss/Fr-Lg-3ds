@@ -25,6 +25,12 @@ bool CtrPlatform_Init(void);
 /* Start of a frame: services the system and reads input. False when the
  * application should exit (HOME menu close, power off). */
 bool CtrPlatform_BeginFrame(void);
+/* The GBA picture of this frame: 240x160 pixels, row by row, in the GBA's
+ * 15-bit colour (red in bits 0-4, green 5-9, blue 10-14; bit 15 ignored).
+ * Copied to the top screen before CtrPlatform_EndFrame presents it. */
+#define CTR_GBA_WIDTH  240
+#define CTR_GBA_HEIGHT 160
+void CtrPlatform_DrawGbaFrame(const uint16_t *pixels);
 /* End of a frame: waits for the console's VBlank and presents. */
 void CtrPlatform_EndFrame(void);
 /* Held buttons in the GBA's KEYINPUT bit order (1 = pressed): A, B, SELECT,

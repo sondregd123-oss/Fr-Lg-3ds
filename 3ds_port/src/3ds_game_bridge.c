@@ -190,10 +190,21 @@ u32 VerifyFlashSector(u16 sectorNum, u8 *src)
  * fifth: V-count, serial, timer 3, H-blank, V-blank. */
 #define FIRERED_INTR_VBLANK 4
 
-/* AgbMain's loop ends every frame here: run the game's VBlank handler as the
- * GBA would, then let the console present and read input. */
+/* The software renderer (src/platform/gba_fast_draw.c, from patch 0002). */
+void DrawFrame(uint16_t *pixels);
+
+static u16 sGbaFrame[CTR_GBA_WIDTH * CTR_GBA_HEIGHT];
+
+/* AgbMain's loop ends every frame here. As on the GBA, the picture is drawn
+ * line by line with the registers the last VBlank left (DrawFrame also runs
+ * the H-blank and V-count interrupts and H-blank DMA for each line), then the
+ * game's VBlank handler sets up the next frame; the console then presents the
+ * picture and reads input. */
 void VBlankIntrWait(void)
 {
+    DrawFrame(sGbaFrame);
+    CtrPlatform_DrawGbaFrame(sGbaFrame);
+
     REG_VCOUNT = DISPLAY_HEIGHT;
     REG_DISPSTAT |= DISPSTAT_VBLANK;
     REG_IF |= INTR_FLAG_VBLANK;
