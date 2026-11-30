@@ -2,7 +2,7 @@
 """Build a complete source tree: pinned upstream + port patches + port.
 
     python tools/bootstrap.py              # -> build/upstream
-    python tools/bootstrap.py --make -j8   # and build the decomp tools there
+    python tools/bootstrap.py --make -j8   # and build the 3DS objects there
     python tools/bootstrap.py --clean      # start again from the pinned commit
 
 1. Reads upstream.lock and fetches exactly that commit of pret/pokefirered into
@@ -10,16 +10,20 @@
 2. Applies patches/pokefirered/*.patch in order. The tree is reset to the
    pinned commit first whenever the patch set changed since the last run.
 3. Places 3ds_port/ inside it.
-4. With --make: builds the decomp tools (`make tools`) and the generated
-   includes (`make generated`). Building the 3DS executable will be added
-   here once 3ds_port/ has a Makefile.
+4. With --make: builds the decomp tools (`make tools`), then the GBA ROM with
+   the modern compiler (`make modern`), which generates every file the 3DS
+   build reads (songs from MIDI, sound samples, map data, graphics) and checks
+   the patched tree still builds for the GBA; then the 3DS objects
+   (`make -C 3ds_port objs`). Run it from a shell where devkitARM, a host
+   compiler and Python are available (on Windows, MSYS2's UCRT64 shell).
 
 Set GIT to the git executable if it is not on PATH.
 
 Adapted from Emerald 3DS's tools/bootstrap.py (Zallax and contributors,
 https://github.com/ZallaxDev/emerald-3ds, CC BY-NC-SA 4.0). Changes: retargeted
 to pret/pokefirered; language staging, the builder and the tools overlay
-removed; GIT environment variable; --make stops before the 3DS build.
+removed; GIT environment variable; --make builds the GBA ROM to generate the
+3DS build's inputs, and stops at the 3DS objects until the link exists.
 """
 
 from __future__ import annotations
@@ -120,7 +124,9 @@ def main() -> int:
 
     if args.make:
         run(["make", "tools", "-j%d" % args.jobs], cwd=tree)
-        run(["make", "generated", "-j%d" % args.jobs], cwd=tree)
+        run(["make", "modern", "-j%d" % args.jobs], cwd=tree)
+        run(["make", "-C", "3ds_port", "objs", "-j%d" % args.jobs,
+             "PYTHON=%s" % sys.executable], cwd=tree)
     return 0
 
 

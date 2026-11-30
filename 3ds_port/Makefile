@@ -66,14 +66,89 @@ GBA_ONLY_C += $(ROOT)/src/isagbprn.c
 GAME_C_SRCS := $(filter-out $(GBA_ONLY_C),$(GAME_C_SRCS))
 GAME_C_OBJS := $(patsubst $(ROOT)/%.c,build/root/%.o,$(GAME_C_SRCS))
 
-.PHONY: objs clean
-objs: $(GAME_C_OBJS)
+# Game data and songs: the GBA's assembly, assembled for the ARM11 with the same
+# preprocessing as the root Makefile. `.4byte`/`.2byte` become `.int`/`.short`,
+# as in Emerald 3DS.
+AS := $(DEVKITARM)/bin/arm-none-eabi-as
+CPPTOOL := $(DEVKITARM)/bin/arm-none-eabi-cpp
+SCANINC := $(abspath $(ROOT)/tools/scaninc/scaninc$(EXESUFFIX))
+ASFLAGS := -mcpu=mpcore --defsym MODERN=1 --defsym PORTABLE=1 --defsym UBFIX=1
+ASFLAGS += --defsym $(GAME_VERSION)=1 --defsym REVISION=$(GAME_REVISION) --defsym $(GAME_LANGUAGE)=1
+ASM_PSEUDO_OP_CONV := sed -e 's/\.4byte/\.int/g;s/\.2byte/\.short/g'
+
+GAME_DATA_SRCS := $(wildcard $(ROOT)/data/*.s)
+# GBA-only link programs (the multiboot images the GBA sends to other systems).
+GBA_ONLY_DATA := $(ROOT)/data/multiboot_berry_glitch_fix.s $(ROOT)/data/multiboot_ereader.s \
+	$(ROOT)/data/multiboot_pokemon_colosseum.s
+GAME_DATA_SRCS := $(filter-out $(GBA_ONLY_DATA),$(GAME_DATA_SRCS))
+GAME_DATA_OBJS := $(patsubst $(ROOT)/%.s,build/root/%.o,$(GAME_DATA_SRCS))
+# FireRed's songs are all generated from MIDI by the root Makefile (mid2agb).
+GAME_SONG_SRCS := $(wildcard $(ROOT)/sound/songs/midi/*.s)
+GAME_SONG_OBJS := $(patsubst $(ROOT)/%.s,build/root/%.o,$(GAME_SONG_SRCS))
+
+# Script bytecode and song data carry 32-bit pointers at unaligned offsets,
+# which 3dsxtool refuses to relocate. Those objects are assembled but not
+# linked: the executable reserves a region of the same size with every symbol
+# at its real offset (build/3ds_*_blob.s), and src/3ds_script_loader.c fills it
+# from RomFS at start-up (scripts/ctr_bundle.py has the details).
+SCRIPT_DATA_OBJS := $(patsubst %,build/root/data/%.o,battle_ai_scripts battle_anim_scripts \
+	battle_scripts_1 battle_scripts_2 event_scripts field_effect_scripts mystery_event_msg)
+LINKED_DATA_OBJS := $(filter-out $(SCRIPT_DATA_OBJS),$(GAME_DATA_OBJS))
+BUNDLE_OBJS := build/3ds_script_blob.o build/3ds_script_keep.o build/3ds_song_blob.o
+PYTHON ?= python
+
+# Bridge units: the port's own files that live on the game side of the
+# boundary (game flags and headers, C library only, no libctru).
+BRIDGE_SRCS := src/3ds_script_loader.c
+BRIDGE_OBJS := $(patsubst src/%.c,build/bridge/%.o,$(BRIDGE_SRCS))
+
+.PHONY: objs data clean
+objs: $(GAME_C_OBJS) $(BRIDGE_OBJS) data
+
+build/bridge/%.o: src/%.c Makefile
+	@mkdir -p $(dir $@)
+	"$(CC)" $(GAMEFLAGS) $(GAMECFLAGS) -c -o $@ $<
+# What the link takes from the data: the linked data objects and the regions
+# reserved for the bundled ones.
+data: $(LINKED_DATA_OBJS) $(BUNDLE_OBJS)
+
+build/3ds_script_blob.s build/3ds_script_keep.s &: $(SCRIPT_DATA_OBJS) scripts/gen_script_bundle.py scripts/ctr_bundle.py
+	DEVKITARM="$(DEVKITARM)" "$(PYTHON)" scripts/gen_script_bundle.py --port-dir . --blob
+
+build/3ds_song_blob.s: $(GAME_SONG_OBJS) scripts/gen_sound_bundle.py scripts/ctr_bundle.py
+	DEVKITARM="$(DEVKITARM)" "$(PYTHON)" scripts/gen_sound_bundle.py --port-dir . --blob
+
+build/%.o: build/%.s
+	"$(AS)" $(ASFLAGS) -o $@ $<
+
+# Mystery Event's script data sits in .rodata; renamed, it joins the script
+# bundle (the object is not linked).
+build/root/data/mystery_event_msg.o: $(ROOT)/data/mystery_event_msg.s Makefile
+	@mkdir -p $(dir $@)
+	cd $(ROOT) && "$(PREPROC)" data/mystery_event_msg.s charmap.txt | "$(CPPTOOL)" $(DATA_CPPFLAGS) - \
+		| "$(PREPROC)" -ie data/mystery_event_msg.s charmap.txt | $(ASM_PSEUDO_OP_CONV) \
+		| "$(AS)" $(ASFLAGS) -o $(CURDIR)/$@
+	"$(DEVKITARM)/bin/arm-none-eabi-objcopy" --rename-section .rodata=script_data $@
 
 build/root/%.o: $(ROOT)/%.c Makefile
 	@mkdir -p $(dir $@)
 	cd $(ROOT) && "$(CC)" $(GAMEFLAGS) $(GAMECFLAGS) -E -x c $(patsubst $(ROOT)/%,%,$<) \
 		| "$(PREPROC)" -i $(patsubst $(ROOT)/%,%,$<) charmap.txt \
 		| "$(CC)" $(GAMEFLAGS) $(GAMECFLAGS) -x c -c -o $(CURDIR)/$@ -
+
+# The map data is preprocessed as the root Makefile's map_data_rules.mk does.
+DATA_CPPFLAGS := -I include
+build/root/data/maps.o build/root/data/map_events.o: DATA_CPPFLAGS := -I include -nostdinc -undef -Wno-unicode
+
+build/root/data/%.o: $(ROOT)/data/%.s Makefile
+	@mkdir -p $(dir $@)
+	cd $(ROOT) && "$(PREPROC)" data/$*.s charmap.txt | "$(CPPTOOL)" $(DATA_CPPFLAGS) - \
+		| "$(PREPROC)" -ie data/$*.s charmap.txt | $(ASM_PSEUDO_OP_CONV) \
+		| "$(AS)" $(ASFLAGS) -o $(CURDIR)/$@
+
+build/root/sound/songs/midi/%.o: $(ROOT)/sound/songs/midi/%.s Makefile
+	@mkdir -p $(dir $@)
+	$(ASM_PSEUDO_OP_CONV) $< | "$(AS)" $(ASFLAGS) -I$(ROOT)/sound -o $@
 
 clean:
 	rm -rf build
