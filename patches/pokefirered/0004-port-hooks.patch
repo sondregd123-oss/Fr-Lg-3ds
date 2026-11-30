@@ -1,13 +1,20 @@
 FireRed 3DS change to pret/pokefirered ce6406d8c2eaf46d543c8a2606de0c3cb1951982:
 port hooks.
 
-The smallest changes the game needs to compile and link for the ARM11
-under PORTABLE. The m4a_tables.c, bg.c, intro.c and music_player_table.inc
-changes follow Emerald 3DS's patches/pokeemerald/0002-assembler-and-data-
-syntax.patch and 0005-port-hooks.patch (Zallax and contributors,
+The smallest changes the game needs to compile, link and run its loop on
+the ARM11 under PORTABLE. The m4a_tables.c, bg.c, intro.c,
+music_player_table.inc and InitRFU changes follow Emerald 3DS's
+patches/pokeemerald/0002-assembler-and-data-syntax.patch and
+0005-port-hooks.patch (Zallax and contributors,
 https://github.com/ZallaxDev/emerald-3ds, CC BY-NC-SA 4.0); every change
 to an upstream file is behind PORTABLE, so the GBA build is unchanged.
 
+- src/main.c: WaitForVBlank calls VBlankIntrWait while it waits, since
+  no hardware interrupt sets gMain.intrCheck on the 3DS (FireRed spins
+  on the flag; pokeemerald already calls VBlankIntrWait here). AgbMain
+  skips the inline assembly that clears IWRAM at 0x03000000 (unmapped
+  on the 3DS) and the Wireless Adapter: InitRFU, and the RFU stop before
+  a soft reset, wait on serial hardware the 3DS does not emulate.
 - src/m4a_tables.c: the jump table names the handlers the portable
   sequence player renamed (ply_* -> MP2K_event_*, RealClearChain ->
   MP2KClearChain, ply_xwait -> ply_xcmd_0C). Emerald renames them in
@@ -118,6 +125,68 @@ index 286e938..75bbe9c 100644
  // Some of these functions have different signatures, so we need to make this
  // an array of void pointers or a struct. It's simpler to just make it an array
  // for now.
+diff --git a/src/main.c b/src/main.c
+index 542b0f5..6243a4e 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -106,6 +106,9 @@ void AgbMain()
+     // Modern compilers are liberal with the stack on entry to this function,
+     // so RegisterRamReset may crash if it resets IWRAM.
+     RegisterRamReset(RESET_ALL & ~RESET_IWRAM);
++#ifndef PORTABLE
++    // Clears IWRAM at 0x03000000; on the 3DS that is ordinary C memory,
++    // already zeroed, and the address is not mapped.
+     asm("mov\tr1, #0xC0\n"
+         "\tlsl\tr1, r1, #0x12\n"
+         "\tmov\tr2, #0xFC\n"
+@@ -130,6 +133,7 @@ void AgbMain()
+         :
+         : "r0", "r1", "r2", "r3", "r4", "r5", "memory"
+     );
++#endif // PORTABLE
+ #else
+     RegisterRamReset(RESET_ALL);
+ #endif //MODERN
+@@ -145,7 +149,11 @@ void AgbMain()
+     InitIntrHandlers();
+     m4aSoundInit();
+     EnableVCountIntrAtLine150();
++#ifndef PORTABLE
++    // The Wireless Adapter: its set-up waits on serial hardware the 3DS
++    // does not emulate.
+     InitRFU();
++#endif
+     CheckForFlashMemory();
+     InitMainCallbacks();
+     InitMapMusic();
+@@ -183,9 +191,11 @@ void AgbMain()
+          && (gMain.heldKeysRaw & A_BUTTON)
+          && (gMain.heldKeysRaw & B_START_SELECT) == B_START_SELECT)
+         {
++#ifndef PORTABLE
+             rfu_REQ_stopMode();
+ #if REVISION < 0xA
+             rfu_waitREQComplete();
++#endif
+ #endif
+             DoSoftReset();
+         }
+@@ -463,8 +473,15 @@ static void WaitForVBlank(void)
+ {
+     gMain.intrCheck &= ~INTR_FLAG_VBLANK;
+ 
++#ifdef PORTABLE
++    // No hardware interrupt sets the flag on the 3DS: VBlankIntrWait is the
++    // frame boundary, where the bridge runs the game's VBlank handler.
++    while (!(gMain.intrCheck & INTR_FLAG_VBLANK))
++        VBlankIntrWait();
++#else
+     while (!(gMain.intrCheck & INTR_FLAG_VBLANK))
+         ;
++#endif
+ }
+ 
+ void SetVBlankCounter1Ptr(u32 *ptr)
 diff --git a/src/platform/bios.c b/src/platform/bios.c
 index cab352c..0e1cbe6 100644
 --- a/src/platform/bios.c
