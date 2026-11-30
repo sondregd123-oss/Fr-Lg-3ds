@@ -1,23 +1,51 @@
 FireRed 3DS change to pret/pokefirered ce6406d8c2eaf46d543c8a2606de0c3cb1951982:
 port hooks.
 
-The smallest changes the game translation units need to compile for the
-ARM11 under PORTABLE. The m4a_tables.c, bg.c and intro.c changes follow
-Emerald 3DS's patches/pokeemerald/0005-port-hooks.patch (Zallax and
-contributors, https://github.com/ZallaxDev/emerald-3ds, CC BY-NC-SA 4.0);
-every change here is behind PORTABLE, so the GBA build is unchanged.
+The smallest changes the game needs to compile and link for the ARM11
+under PORTABLE. The m4a_tables.c, bg.c, intro.c and music_player_table.inc
+changes follow Emerald 3DS's patches/pokeemerald/0002-assembler-and-data-
+syntax.patch and 0005-port-hooks.patch (Zallax and contributors,
+https://github.com/ZallaxDev/emerald-3ds, CC BY-NC-SA 4.0); every change
+to an upstream file is behind PORTABLE, so the GBA build is unchanged.
 
 - src/m4a_tables.c: the jump table names the handlers the portable
   sequence player renamed (ply_* -> MP2K_event_*, RealClearChain ->
   MP2KClearChain, ply_xwait -> ply_xcmd_0C). Emerald renames them in
   place; here a block of #defines maps them under PORTABLE.
+- sound/music_player_table.inc: the track arrays are left to src/m4a.c,
+  which defines them in C under PORTABLE. Emerald deletes them; here
+  they are under `.ifndef PORTABLE`.
 - src/bg.c: IsTileMapOutsideWram skips the IWRAM_END check, as the
   tilemap buffers are ordinary memory on the 3DS.
 - src/intro.c: the GameCube multiboot copy into EWRAM is left out.
 - src/platform/bios.c (added by 0002): the LZ77/RL decompressors take
   `const void *` as FireRed's syscall.h declares (Emerald's take
   `const u32 *`), converting on entry.
+- src/stub.c (added by 0002): FireRed implements HandleLinkConnection,
+  rfu_initializeAPI, InitRFUAPI and the MultiBoot* functions in C,
+  which the port builds, so Emerald's stubs for them are removed.
 
+diff --git a/sound/music_player_table.inc b/sound/music_player_table.inc
+index f542389..c50f66f 100644
+--- a/sound/music_player_table.inc
++++ b/sound/music_player_table.inc
+@@ -6,6 +6,8 @@
+ 
+ 	.bss
+ 
++	@ The portable sound engine defines the track arrays in C (src/m4a.c).
++	.ifndef PORTABLE
+ gMPlayTrack_BGM::
+ 	.space TRACK_SIZE * NUM_TRACKS_BGM
+ 	.size gMPlayTrack_BGM, .-gMPlayTrack_BGM
+@@ -21,6 +23,7 @@ gMPlayTrack_SE2::
+ gMPlayTrack_SE3::
+ 	.space TRACK_SIZE * NUM_TRACKS_SE3
+ 	.size gMPlayTrack_SE3, .-gMPlayTrack_SE3
++	.endif
+ 
+ 	.section .rodata
+ 
 diff --git a/src/bg.c b/src/bg.c
 index aa11ae0..654cc6e 100644
 --- a/src/bg.c
@@ -138,3 +166,38 @@ index cab352c..0e1cbe6 100644
      int remaining = CPUReadMemory(src) >> 8;
      int padding = (4 - remaining) & 0x3;
      int blockHeader;
+diff --git a/src/stub.c b/src/stub.c
+index f464d2f..1147be9 100644
+--- a/src/stub.c
++++ b/src/stub.c
+@@ -9,7 +9,10 @@
+ #define STUB_FUNC_QUIET(func) func {}
+ #define STUB_FUNC_QUIET_BLOCK(func, block) func { block }
+ 
+-STUB_FUNC_QUIET_BLOCK(bool8 HandleLinkConnection(), return 0;)
++/* FireRed implements HandleLinkConnection (src/link.c), rfu_initializeAPI
++ * (src/librfu_rfu.c), InitRFUAPI (src/link_rfu_2.c) and the MultiBoot*
++ * functions (src/multiboot.c) in C, which the port builds, so they are not
++ * stubbed here. */
+ STUB_FUNC_QUIET(void Task_InitUnionRoom())
+ STUB_FUNC(int MultiBoot(struct MultiBootParam *mp))
+ STUB_FUNC(void RegisterRamReset(u32 resetFlags))
+@@ -55,8 +58,6 @@ STUB_FUNC(void GameCubeMultiBoot_Init())
+ STUB_FUNC(void GameCubeMultiBoot_HandleSerialInterrupt())
+ STUB_FUNC(void GameCubeMultiBoot_Quit())
+ #endif
+-STUB_FUNC(void rfu_initializeAPI())
+-STUB_FUNC(void InitRFUAPI(void))
+ /*STUB_FUNC(void rfu_STC_clearAPIVariables())
+ STUB_FUNC(void rfu_REQ_PARENT_resumeRetransmitAndChange())
+ STUB_FUNC(void rfu_UNI_PARENT_getDRAC_ACK())
+@@ -257,9 +258,4 @@ STUB_FUNC(void SetPokemonCryStereo(u32 val))
+ STUB_FUNC(void SetPokemonCryPriority(u8 val))
+ STUB_FUNC(void IsPokemonCryPlaying(struct MusicPlayerInfo *mplayInfo))
+ */
+-STUB_FUNC(void MultiBootInit(struct MultiBootParam *mp))
+-STUB_FUNC(int MultiBootMain(struct MultiBootParam *mp))
+-STUB_FUNC(void MultiBootStartProbe(struct MultiBootParam *mp))
+-STUB_FUNC(void MultiBootStartMaster(struct MultiBootParam *mp, const u8 *srcp, int length, u8 palette_color, s8 palette_speed))
+-STUB_FUNC(int MultiBootCheckComplete(struct MultiBootParam *mp))
+ //STUB_FUNC(IntrFunc IntrSIO32(void))

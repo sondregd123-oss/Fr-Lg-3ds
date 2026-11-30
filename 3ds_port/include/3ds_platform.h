@@ -1,0 +1,43 @@
+#ifndef GUARD_3DS_PLATFORM_H
+#define GUARD_3DS_PLATFORM_H
+
+/*
+ * The plain C boundary between the two kinds of translation unit.
+ *
+ * Native units (main_3ds.c: libctru) implement the CtrPlatform_* calls; bridge
+ * units (3ds_game_bridge.c: game headers) implement CtrGame_*. Neither side's
+ * types appear here: no libctru header and no game header, only <stdbool.h>
+ * and <stdint.h>.
+ *
+ * The frame model follows Emerald 3DS (https://github.com/ZallaxDev/emerald-3ds,
+ * CC BY-NC-SA 4.0): AgbMain keeps its own loop, and every VBlankIntrWait is
+ * the frame boundary, where the bridge runs the game's VBlank handler and the
+ * native side presents and reads input.
+ */
+
+#include <stdbool.h>
+#include <stdint.h>
+
+/* ── Native side (main_3ds.c) ─────────────────────────────────────────────── */
+
+/* Graphics, the log console and RomFS. False if RomFS could not be mounted. */
+bool CtrPlatform_Init(void);
+/* Start of a frame: services the system and reads input. False when the
+ * application should exit (HOME menu close, power off). */
+bool CtrPlatform_BeginFrame(void);
+/* End of a frame: waits for the console's VBlank and presents. */
+void CtrPlatform_EndFrame(void);
+/* Held buttons in the GBA's KEYINPUT bit order (1 = pressed): A, B, SELECT,
+ * START, RIGHT, LEFT, UP, DOWN, R, L. The Circle Pad doubles the D-pad. */
+uint16_t CtrPlatform_GbaKeys(void);
+void CtrPlatform_Shutdown(void);
+void CtrPlatform_Log(const char *message);
+void CtrPlatform_Fatal(const char *message) __attribute__((noreturn));
+
+/* ── Game side (3ds_game_bridge.c) ────────────────────────────────────────── */
+
+/* Resets the emulated GBA, loads the script and song bundles and enters
+ * AgbMain, which does not return. */
+void CtrGame_Init(void);
+
+#endif

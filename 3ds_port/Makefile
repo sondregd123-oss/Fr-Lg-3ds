@@ -4,33 +4,38 @@
 # where the decompilation is the parent directory and its tools and generated
 # headers are built (`make tools generated` there).
 #
-#   make            compile the game translation units (objs)
-#   make objs       the same
+#   make            pokefirered_3ds.3dsx, with the script and song bundles in RomFS
+#   make objs       compile and assemble everything the link takes
 #   make -k objs    keep going past errors, to see them all
 #   make clean
 #
 # Game translation units are the decompilation's C sources, built for the
 # ARM11 with -DPORT_BRIDGE -DPLATFORM_3DS -DPORTABLE -DMODERN=1; they see
-# compat/ and never libctru. Native units (src/, still to come) use libctru
-# and never see game headers. Everything builds in ARM state: GCC has no
-# Thumb-1 hard-float ABI on ARMv6K, and libctru is hard-float.
+# compat/ and include/, never libctru. Bridge units (src/, game side) are
+# built the same way. Native units (src/, libctru side) use libctru and never
+# see game headers. The two sides meet in include/3ds_platform.h. Everything
+# builds in ARM state: GCC has no Thumb-1 hard-float ABI on ARMv6K, and libctru
+# is hard-float.
 #
 # Adapted from Emerald 3DS's 3ds_port/Makefile and full.mk (Zallax and
 # contributors, https://github.com/ZallaxDev/emerald-3ds, CC BY-NC-SA 4.0).
 # Changes: pokefirered's version defines (FIRERED, REVISION, ENGLISH); game
-# data stays linked in (no asset stubs, map loader or data pack); no voxel,
-# locale or bottom-screen units; linking is not wired up yet.
+# data stays linked in, so INCBIN is expanded by preproc as on the GBA (no
+# __INTELLISENSE__ stubs, asset index, map loader or data pack); no voxel,
+# locale, bottom-screen or Citro3D units; devkitARM's own 3dsx link.
 
 .SUFFIXES:
 # The game compile is a preprocessor pipeline; without pipefail a failing first
 # stage leaves a truncated object behind and only the link notices.
 SHELL := bash
 .SHELLFLAGS := -o pipefail -c
-.DEFAULT_GOAL := objs
+.DEFAULT_GOAL := all
 
 DEVKITPRO ?= /opt/devkitpro
 DEVKITARM ?= $(DEVKITPRO)/devkitARM
+CTRULIB := $(DEVKITPRO)/libctru
 CC := $(DEVKITARM)/bin/arm-none-eabi-gcc
+THREEDSXTOOL := $(DEVKITPRO)/tools/bin/3dsxtool$(if $(filter Windows_NT,$(OS)),.exe,)
 
 ARCH := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
 CFLAGS := $(ARCH) -O2 -g -std=gnu99 -Wall -Wextra -Werror -ffunction-sections -fdata-sections
@@ -43,26 +48,24 @@ GAME_VERSION  ?= FIRERED
 GAME_REVISION ?= 0
 GAME_LANGUAGE ?= ENGLISH
 
-# Game translation units. __INTELLISENSE__ turns INCBIN into {0} stubs for now
-# (include/global.h); the data they stand for is wired up with the link.
-GAMEFLAGS := -DPORTABLE -DPLATFORM_3DS -D__3DS__ -DMODERN=1 -DUBFIX -D__INTELLISENSE__ -DPORT_BRIDGE
+# Game translation units. INCBIN is expanded into the data by preproc, as for
+# the GBA ROM, so the graphics are linked in.
+GAMEFLAGS := -DPORTABLE -DPLATFORM_3DS -D__3DS__ -DMODERN=1 -DUBFIX -DPORT_BRIDGE
 GAMEFLAGS += -D$(GAME_VERSION) -DREVISION=$(GAME_REVISION) -D$(GAME_LANGUAGE)
 GAMEFLAGS += -Wno-trigraphs
 # The compile runs from the decompilation root (preproc resolves charmap and
 # include paths there), so every search path is absolute.
-GAMEFLAGS += -iquote $(abspath compat) -iquote $(abspath $(ROOT)/include)
+GAMEFLAGS += -iquote $(abspath compat) -iquote $(abspath include) -iquote $(abspath $(ROOT)/include)
 GAMEFLAGS += -iquote $(abspath $(ROOT)/include/constants) -iquote $(abspath $(ROOT))
 GAMECFLAGS := $(filter-out -Werror,$(CFLAGS)) -fsigned-char -fno-strict-aliasing
 GAMECFLAGS += -Wno-error=incompatible-pointer-types -Wno-error=int-conversion -Wno-error=implicit-function-declaration
 
 GAME_C_SRCS := $(wildcard $(ROOT)/src/*.c $(ROOT)/src/*/*.c)
 GAME_C_SRCS := $(foreach s,$(GAME_C_SRCS),$(if $(findstring .inc.c,$(s)),,$(s)))
-# GBA-only programs: the berry-fix and e-Reader link programs and the mystery
-# gift menu (the backend will provide their entry points), and the GBA debug
-# printer, whose Thumb assembly does not build in ARM state (release builds
-# compile its macros away).
-GBA_ONLY_C := $(ROOT)/src/berry_fix_program.c $(ROOT)/src/ereader_screen.c $(ROOT)/src/mystery_gift_menu.c
-GBA_ONLY_C += $(ROOT)/src/isagbprn.c
+# GBA-only programs: the berry-fix link program (the bridge provides its entry
+# point), and the GBA debug printer, whose Thumb assembly does not build in ARM
+# state (the bridge provides no-op AGBPrintInit/AGBAssert).
+GBA_ONLY_C := $(ROOT)/src/berry_fix_program.c $(ROOT)/src/isagbprn.c
 GAME_C_SRCS := $(filter-out $(GBA_ONLY_C),$(GAME_C_SRCS))
 GAME_C_OBJS := $(patsubst $(ROOT)/%.c,build/root/%.o,$(GAME_C_SRCS))
 
@@ -99,11 +102,54 @@ PYTHON ?= python
 
 # Bridge units: the port's own files that live on the game side of the
 # boundary (game flags and headers, C library only, no libctru).
-BRIDGE_SRCS := src/3ds_script_loader.c
+BRIDGE_SRCS := src/3ds_script_loader.c src/3ds_game_bridge.c
 BRIDGE_OBJS := $(patsubst src/%.c,build/bridge/%.o,$(BRIDGE_SRCS))
 
-.PHONY: objs data clean
-objs: $(GAME_C_OBJS) $(BRIDGE_OBJS) data
+# Native units: libctru, -Werror, no game headers.
+NATIVE_SRCS := src/main_3ds.c
+NATIVE_OBJS := $(patsubst src/%.c,build/native/%.o,$(NATIVE_SRCS))
+NATIVE_CFLAGS := $(CFLAGS) -D__3DS__ -I$(CTRULIB)/include -iquote include
+
+TARGET := pokefirered_3ds
+LINK_OBJS := $(GAME_C_OBJS) $(BRIDGE_OBJS) $(NATIVE_OBJS) $(LINKED_DATA_OBJS) $(BUNDLE_OBJS)
+# The script keep table is referenced by nothing in the executable; -u makes it
+# a root for --gc-sections, so the handlers the scripts call stay linked.
+LDFLAGS := -specs=3dsx.specs -g $(ARCH) -Wl,-Map,$(TARGET).map -Wl,--gc-sections \
+	-Wl,-u,__ctr_script_keep -L$(CTRULIB)/lib
+LIBS := -lctru -lm
+
+.PHONY: all objs data clean
+all: $(TARGET).3dsx
+objs: $(GAME_C_OBJS) $(BRIDGE_OBJS) $(NATIVE_OBJS) data
+
+$(TARGET).elf: $(LINK_OBJS)
+	"$(CC)" $(LDFLAGS) $(LINK_OBJS) $(LIBS) -o $@
+
+# The payloads need the linked addresses (ctr_bundle.py --bundle).
+build/romfs.stamp: $(TARGET).elf $(SCRIPT_DATA_OBJS) $(GAME_SONG_OBJS) scripts/ctr_bundle.py \
+		scripts/gen_script_bundle.py scripts/gen_sound_bundle.py
+	DEVKITARM="$(DEVKITARM)" "$(PYTHON)" scripts/gen_script_bundle.py --port-dir . --bundle --elf $(TARGET).elf
+	DEVKITARM="$(DEVKITARM)" "$(PYTHON)" scripts/gen_sound_bundle.py --port-dir . --bundle --elf $(TARGET).elf
+	@touch $@
+
+# The Homebrew Launcher's title and icon; 3dsxtool requires one with RomFS.
+# devkitPro's default icon until the port has its own.
+APP_TITLE := FireRed 3DS
+APP_DESCRIPTION := Native 3DS port of pret/pokefirered
+APP_AUTHOR := pokefirered-3ds contributors
+APP_ICON := $(CTRULIB)/default_icon.png
+SMDHTOOL := $(DEVKITPRO)/tools/bin/smdhtool$(if $(filter Windows_NT,$(OS)),.exe,)
+
+build/$(TARGET).smdh: Makefile
+	@mkdir -p $(dir $@)
+	"$(SMDHTOOL)" --create "$(APP_TITLE)" "$(APP_DESCRIPTION)" "$(APP_AUTHOR)" "$(APP_ICON)" $@
+
+$(TARGET).3dsx: $(TARGET).elf build/romfs.stamp build/$(TARGET).smdh
+	"$(THREEDSXTOOL)" $(TARGET).elf $@ --smdh=build/$(TARGET).smdh --romfs=romfs
+
+build/native/%.o: src/%.c Makefile
+	@mkdir -p $(dir $@)
+	"$(CC)" $(NATIVE_CFLAGS) -c -o $@ $<
 
 build/bridge/%.o: src/%.c Makefile
 	@mkdir -p $(dir $@)
@@ -151,4 +197,4 @@ build/root/sound/songs/midi/%.o: $(ROOT)/sound/songs/midi/%.s Makefile
 	$(ASM_PSEUDO_OP_CONV) $< | "$(AS)" $(ASFLAGS) -I$(ROOT)/sound -o $@
 
 clean:
-	rm -rf build
+	rm -rf build romfs $(TARGET).elf $(TARGET).3dsx $(TARGET).map

@@ -1,0 +1,244 @@
+/*
+ * The game side of the bridge: what the GBA hardware, BIOS, crt0 and linker
+ * script provided, for the decompilation running on the ARM11.
+ *
+ * A bridge unit: built with the game's flags and headers, it reaches libctru
+ * only through include/3ds_platform.h.
+ *
+ * Milestone 1 scope: the game links and its loop runs. Saves stay in RAM
+ * (FLASH_BASE) and audio frames are dropped; writing the save to SD and
+ * queueing audio to NDSP come with later milestones.
+ *
+ * The frame model, the emulated interrupt registers and the flash verify
+ * functions follow Emerald 3DS's 3ds_port/src/3ds_game_bridge.c,
+ * 3ds_game_full.c and 3ds_compat.c (Zallax and contributors,
+ * https://github.com/ZallaxDev/emerald-3ds, CC BY-NC-SA 4.0).
+ */
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "global.h"
+#include "main.h"
+#include "malloc.h"
+#include "title_screen.h"
+#include "berry_fix_program.h"
+#include "gba/flash_internal.h"
+#include "platform.h"
+#include "port_platform.h"
+#include "port_log.h"
+#include "3ds_platform.h"
+
+/* 3ds_script_loader.c */
+bool CtrScripts_Init(void);
+bool CtrSongs_Init(void);
+
+/* ── Emulated interrupt registers (include/global.h redirects REG_IME etc.) ─ */
+volatile unsigned short gPortEmuIME;
+volatile unsigned short gPortEmuIE;
+volatile unsigned short gPortEmuIF;
+volatile unsigned short gPortEmuDISPSTAT;
+
+/* ── What crt0.s, rom_header.s and the linker script defined on the GBA ───── */
+/* InitIntrHandlers copies the interrupt dispatcher into IWRAM; here the
+ * bridge calls the handlers itself, so the copy is never run. */
+u32 intr_main[0x200];
+/* The game's malloc arena (src/malloc.c). */
+u8 gHeap[HEAP_SIZE] ALIGNED(4);
+const char RomHeaderGameCode[GAME_CODE_LENGTH] = { 'B', 'P', 'R', 'E' };
+const char RomHeaderSoftwareVersion = 0;
+
+/* ── BIOS calls src/platform/bios.c does not provide ──────────────────────── */
+s32 Div(s32 num, s32 denom)
+{
+    return denom != 0 ? num / denom : 0;
+}
+
+/* The GBA debug printer (src/isagbprn.c is not built). */
+#ifdef AGBPrintInit
+#undef AGBPrintInit
+#endif
+void AGBPrintInit(void)
+{
+}
+
+void AGBAssert(const char *pFile, int nLine, const char *pExpression, int nStopProgram)
+{
+    PORT_LOG("assert %s:%d: %s\n", pFile, nLine, pExpression);
+    if (nStopProgram)
+        CtrPlatform_Fatal("game assertion failed");
+}
+
+/* The Berry Program Update is a GBA link program (src/berry_fix_program.c is
+ * not built); its title-screen key combination goes back to the title. */
+void CB2_InitBerryFixProgram(void)
+{
+    SetMainCallback2(CB2_InitTitleScreen);
+}
+
+/* ── Platform_* (include/platform.h) ──────────────────────────────────────── */
+void Platform_StoreSaveFile(void)
+{
+}
+
+void Platform_ReadFlash(u16 sectorNum, u32 offset, u8 *dest, u32 size)
+{
+    u32 address = ((u32)sectorNum << 12) + offset;
+
+    if (address >= sizeof(FLASH_BASE) || size > sizeof(FLASH_BASE) - address)
+    {
+        PORT_LOG("flash read out of range: %lu+%lu\n", (unsigned long)address, (unsigned long)size);
+        return;
+    }
+    memcpy(dest, FLASH_BASE + address, size);
+}
+
+void Platform_QueueAudio(s32 *audioBuffer, s32 samplesPerFrame)
+{
+    /* Milestone 5 queues these to NDSP. */
+    (void)audioBuffer;
+    (void)samplesPerFrame;
+}
+
+u16 Platform_GetKeyInput(void)
+{
+    u16 held = CtrPlatform_GbaKeys();
+
+    REG_KEYINPUT = held ^ KEYS_MASK;
+    return held;
+}
+
+/* ── Port_* (compat/port_platform.h) ──────────────────────────────────────── */
+/* The game data is linked in: every pointer already is its data. */
+const char *Port_GetAssetPath(const void *ptr)
+{
+    (void)ptr;
+    return NULL;
+}
+
+bool Port_LoadAssetPointerToBuffer(const void *ptr, void *dest, u32 maxSize)
+{
+    (void)ptr; (void)dest; (void)maxSize;
+    return false;
+}
+
+bool Port_LoadAssetPointerToBufferSized(const void *ptr, void *dest, u32 size)
+{
+    (void)ptr; (void)dest; (void)size;
+    return false;
+}
+
+const void *Port_ResolveAssetPointer(const void *ptr)
+{
+    return ptr;
+}
+
+/* Saves live in FLASH_BASE for now; milestone 6 writes them to SD. */
+void Port_SaveInit(void)
+{
+}
+
+bool Port_SaveIsAvailable(void)
+{
+    return false;
+}
+
+u16 Port_WriteFlash(u32 offset, const void *data, u32 size)
+{
+    if (offset >= sizeof(FLASH_BASE) || size > sizeof(FLASH_BASE) - offset)
+        return 1;
+    memcpy(FLASH_BASE + offset, data, size);
+    return 0;
+}
+
+void Port_SetAudioDebugEx(u16 tag, u16 a, u16 b, u16 c, u16 d)
+{
+    (void)tag; (void)a; (void)b; (void)c; (void)d;
+}
+
+/* ── Flash verification (declared in gba/flash_internal.h for PORTABLE) ───── */
+static u32 CompareSaveBytes(const u8 *src, const u8 *target, u32 n)
+{
+    while (n-- != 0)
+    {
+        if (*target++ != *src++)
+            return (u32)(target - 1);
+    }
+    return 0;
+}
+
+u32 VerifyFlashSectorNBytes(u16 sectorNum, u8 *src, u32 n)
+{
+    u32 base;
+
+    if (gFlash == NULL || sectorNum >= gFlash->sector.count || n == 0
+     || n > gFlash->sector.size)
+        return 1;
+    base = (u32)sectorNum << gFlash->sector.shift;
+    if (base >= sizeof(FLASH_BASE) || n > sizeof(FLASH_BASE) - base)
+        return 1;
+    return CompareSaveBytes(src, FLASH_BASE + base, n);
+}
+
+u32 VerifyFlashSector(u16 sectorNum, u8 *src)
+{
+    return VerifyFlashSectorNBytes(sectorNum, src, gFlash != NULL ? gFlash->sector.size : 0);
+}
+
+/* ── The frame ────────────────────────────────────────────────────────────── */
+/* FireRed's interrupt table (gIntrTableTemplate in src/main.c) puts VBlank
+ * fifth: V-count, serial, timer 3, H-blank, V-blank. */
+#define FIRERED_INTR_VBLANK 4
+
+/* AgbMain's loop ends every frame here: run the game's VBlank handler as the
+ * GBA would, then let the console present and read input. */
+void VBlankIntrWait(void)
+{
+    REG_VCOUNT = DISPLAY_HEIGHT;
+    REG_DISPSTAT |= DISPSTAT_VBLANK;
+    REG_IF |= INTR_FLAG_VBLANK;
+    if (REG_IME && (REG_IE & INTR_FLAG_VBLANK) && gIntrTable[FIRERED_INTR_VBLANK] != NULL)
+        gIntrTable[FIRERED_INTR_VBLANK]();
+    REG_DISPSTAT &= ~DISPSTAT_VBLANK;
+    REG_IF &= ~INTR_FLAG_VBLANK;
+    REG_VCOUNT = 0;
+
+    CtrPlatform_EndFrame();
+    if (!CtrPlatform_BeginFrame())
+    {
+        CtrPlatform_Shutdown();
+        exit(0);
+    }
+    REG_KEYINPUT = CtrPlatform_GbaKeys() ^ KEYS_MASK;
+}
+
+/* The GBA soft reset (A+B+START+SELECT) restarts the game; restoring its
+ * state comes later, so for now it ends the program. */
+void SoftReset(u32 resetFlags)
+{
+    (void)resetFlags;
+    CtrPlatform_Fatal("soft reset is not supported yet");
+}
+
+void CtrGame_Init(void)
+{
+    memset(REG_BASE, 0, 0x400);
+    memset(PLTT, 0, PLTT_SIZE);
+    memset(VRAM_, 0, VRAM_SIZE);
+    memset(OAM, 0, OAM_SIZE);
+    REG_IME = 1;
+    REG_KEYINPUT = KEYS_MASK;
+    /* Erased flash reads as 0xFF: the game finds no save and starts new. */
+    memset(FLASH_BASE, 0xFF, sizeof(FLASH_BASE));
+
+    /* gScriptCmdTable and gSongTable point into these regions: without them
+     * the game would run zeroes as scripts and songs. */
+    if (!CtrScripts_Init())
+        CtrPlatform_Fatal("script bundle missing (romfs:/scripts)");
+    if (!CtrSongs_Init())
+        CtrPlatform_Fatal("song bundle missing (romfs:/sound)");
+
+    CtrPlatform_Log("entering AgbMain");
+    AgbMain();
+    CtrPlatform_Fatal("AgbMain returned");
+}
