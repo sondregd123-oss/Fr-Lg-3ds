@@ -1,0 +1,37 @@
+# Notices
+
+This port combines its own code with the pret decompilation and code adapted
+from Emerald 3DS. Each keeps its own terms; `LICENSE-PORT.md`
+(CC BY-NC-SA 4.0) covers only the port's own work.
+
+## Upstream decompilation
+
+- **pret/pokefirered** — https://github.com/pret/pokefirered, pinned in
+  `upstream.lock`. Fetched by `tools/bootstrap.py`, never vendored here. The
+  repository does not state a licence; this port does not relicense it. The
+  files in `patches/pokefirered/` carry the port's changes and, as patch
+  context, lines of the upstream files they modify.
+- **pret/agbcc** — https://github.com/pret/agbcc, used only to rebuild the
+  original ROM for `make compare`.
+
+## Code adapted from third parties
+
+- **Emerald 3DS** by Zallax and contributors —
+  https://github.com/ZallaxDev/emerald-3ds, revision pinned in
+  `upstream.lock`, CC BY-NC-SA 4.0. The port's structure (game/native
+  translation units, the PORT_BRIDGE boundary, the bootstrap and patch
+  layout) and the code of the files that say so in their header are adapted
+  from it. Changes: retargeted from pokeemerald to pokefirered; features this
+  port does not use (languages, voxel overworld, touch interface, data pack)
+  removed.
+
+## Libraries used by the build
+
+- **libctru, citro2d, citro3d** (devkitPro), zlib licence.
+- **devkitARM / GCC / newlib** — toolchain and C library.
+
+## Game content
+
+Pokémon FireRed and LeafGreen's code, data, graphics, audio and text are
+© Nintendo, Game Freak and Creatures. None of it is included in this
+repository.

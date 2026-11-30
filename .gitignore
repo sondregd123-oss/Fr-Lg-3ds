@@ -1,0 +1,11 @@
+/build/
+__pycache__/
+*.pyc
+3ds_port/build/
+3ds_port/local.mk
+*.3dsx
+*.cia
+*.elf
+*.smdh
+*.gba
+*.sav

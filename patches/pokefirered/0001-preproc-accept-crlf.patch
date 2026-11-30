@@ -1,0 +1,33 @@
+FireRed 3DS change to pret/pokefirered ce6406d8c2eaf46d543c8a2606de0c3cb1951982:
+preproc accepts CRLF inside C enums.
+
+devkitARM's Windows arm-none-eabi-cpp writes CRLF line endings, and the
+enum parser in tools/preproc only skipped space, tab and LF, so assembling
+data/event_scripts.s failed with "empty enum is invalid". The matching
+(agbcc) build is unaffected.
+
+diff --git a/tools/preproc/asm_file.cpp b/tools/preproc/asm_file.cpp
+index e649c2c..f7dd833 100644
+--- a/tools/preproc/asm_file.cpp
++++ b/tools/preproc/asm_file.cpp
+@@ -556,6 +556,10 @@ bool AsmFile::ParseEnum()
+                         currentHeaderLine++;
+                         enumBase.push_back(' ');
+                     }
++                    else if (m_buffer[m_pos] == '\r')
++                    {
++                        enumBase.push_back(' ');
++                    }
+                     else
+                     {
+                         enumBase.push_back(m_buffer[m_pos]);
+@@ -668,7 +672,8 @@ void AsmFile::RaiseWarning(const char* format, ...)
+ int AsmFile::SkipWhitespaceAndEol()
+ {
+     int newlines = 0;
+-    while (m_buffer[m_pos] == '\t' || m_buffer[m_pos] == ' ' || m_buffer[m_pos] == '\n')
++    // '\r' is skipped too: devkitARM's Windows cpp writes CRLF line endings.
++    while (m_buffer[m_pos] == '\t' || m_buffer[m_pos] == ' ' || m_buffer[m_pos] == '\n' || m_buffer[m_pos] == '\r')
+     {
+         if (m_buffer[m_pos] == '\n')
+             newlines++;

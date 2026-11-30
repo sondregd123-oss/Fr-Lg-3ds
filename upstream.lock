@@ -1,0 +1,19 @@
+[pokefirered]
+repository = "https://github.com/pret/pokefirered.git"
+commit = "ce6406d8c2eaf46d543c8a2606de0c3cb1951982"
+
+[rom]
+name = "Pokemon - FireRed Version (USA)"
+game_code = "BPRE"
+sha1 = "41cb23d8dccc8ebd7c649cd8fbb58eeace6e2fdc"
+
+# The compiler that rebuilds the original ROM byte for byte from the pinned
+# commit (`make compare`); used to check the unpatched baseline.
+[agbcc]
+repository = "https://github.com/pret/agbcc.git"
+commit = "da598c1d918402c42c0c0d7128ba14567f3175e9"
+
+# The Emerald 3DS revision this port adapts code from (CC BY-NC-SA 4.0).
+[emerald3ds]
+repository = "https://github.com/ZallaxDev/emerald-3ds"
+commit = "bcae4b70dac61419fc933084084469f6cfbe344b"
