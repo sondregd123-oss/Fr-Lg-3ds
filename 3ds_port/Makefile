@@ -67,8 +67,11 @@ GAME_C_SRCS := $(foreach s,$(GAME_C_SRCS),$(if $(findstring .inc.c,$(s)),,$(s)))
 # state (the bridge provides no-op AGBPrintInit/AGBAssert).
 GBA_ONLY_C := $(ROOT)/src/berry_fix_program.c $(ROOT)/src/isagbprn.c
 GAME_C_SRCS := $(filter-out $(GBA_ONLY_C),$(GAME_C_SRCS))
-# The software GBA renderer (src/platform/, from patch 0002): the faster of
-# its two versions; gba_easy_draw.c builds empty without its own define.
+# The software GBA renderer (src/platform/, from patch 0002): the faster of its
+# two versions, which patch 0004 teaches 256-colour text backgrounds (FireRed's
+# title logo). gba_easy_draw.c builds empty without its own define: it handles
+# them too, but runs at about a quarter of the speed and loses the title
+# screen's sprite window.
 build/root/src/platform/gba_fast_draw.o: GAMECFLAGS += -DRENDERER_FAST_DRAW
 GAME_C_OBJS := $(patsubst $(ROOT)/%.c,build/root/%.o,$(GAME_C_SRCS))
 

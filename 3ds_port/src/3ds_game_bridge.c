@@ -15,6 +15,7 @@
  * https://github.com/ZallaxDev/emerald-3ds, CC BY-NC-SA 4.0).
  */
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -52,6 +53,33 @@ const char RomHeaderSoftwareVersion = 0;
 s32 Div(s32 num, s32 denom)
 {
     return denom != 0 ? num / denom : 0;
+}
+
+/* The BIOS reset of the emulated hardware. The registers come back as at
+ * power-on, which is not all zero: the affine backgrounds' scale (BG2PA/PD,
+ * BG3PA/PD) is 1.0. FireRed's Oak speech draws Oak on an affine BG2 before it
+ * ever sets those, so with zeroes he is invisible. EWRAM and IWRAM are the
+ * game's C variables here and are left alone; the serial and sound registers
+ * are cleared with the rest. */
+void RegisterRamReset(u32 resetFlags)
+{
+    if (resetFlags & RESET_PALETTE)
+        memset(PLTT, 0, PLTT_SIZE);
+    if (resetFlags & RESET_VRAM)
+        memset(VRAM_, 0, VRAM_SIZE);
+    if (resetFlags & RESET_OAM)
+        memset(OAM, 0, OAM_SIZE);
+    if (resetFlags & RESET_REGS)
+    {
+        u16 keys = REG_KEYINPUT;
+
+        memset(REG_BASE, 0, 0x400);
+        REG_KEYINPUT = keys;
+        REG_BG2PA = 0x100;
+        REG_BG2PD = 0x100;
+        REG_BG3PA = 0x100;
+        REG_BG3PD = 0x100;
+    }
 }
 
 /* The GBA debug printer (src/isagbprn.c is not built). */
@@ -200,8 +228,29 @@ static u16 sGbaFrame[CTR_GBA_WIDTH * CTR_GBA_HEIGHT];
  * the H-blank and V-count interrupts and H-blank DMA for each line), then the
  * game's VBlank handler sets up the next frame; the console then presents the
  * picture and reads input. */
+/* Debug aid: the GBA video registers on the bottom console, twice a second
+ * (row 22 on; the frame counter is row 20). */
+static void LogVideoRegisters(void)
+{
+    static u32 sCount;
+
+    if (sCount++ % 30 != 0)
+        return;
+    printf("\x1b[22;0HDISP %04X BLD %04X ALPHA %04X Y %04X   \n"
+           "BG0 %04X BG1 %04X BG2 %04X BG3 %04X  \n"
+           "WIN IN %04X OUT %04X 0H %04X 0V %04X  \n"
+           "BG2 PA %04X PB %04X PC %04X PD %04X  \n"
+           "BG2 X %08lX Y %08lX   \n",
+           REG_DISPCNT, REG_BLDCNT, REG_BLDALPHA, REG_BLDY,
+           REG_BG0CNT, REG_BG1CNT, REG_BG2CNT, REG_BG3CNT,
+           REG_WININ, REG_WINOUT, REG_WIN0H, REG_WIN0V,
+           REG_BG2PA, REG_BG2PB, REG_BG2PC, REG_BG2PD,
+           (unsigned long)REG_BG2X, (unsigned long)REG_BG2Y);
+}
+
 void VBlankIntrWait(void)
 {
+    LogVideoRegisters();
     DrawFrame(sGbaFrame);
     CtrPlatform_DrawGbaFrame(sGbaFrame);
 
@@ -233,12 +282,9 @@ void SoftReset(u32 resetFlags)
 
 void CtrGame_Init(void)
 {
-    memset(REG_BASE, 0, 0x400);
-    memset(PLTT, 0, PLTT_SIZE);
-    memset(VRAM_, 0, VRAM_SIZE);
-    memset(OAM, 0, OAM_SIZE);
-    REG_IME = 1;
     REG_KEYINPUT = KEYS_MASK;
+    RegisterRamReset(RESET_ALL);
+    REG_IME = 1;
     /* Erased flash reads as 0xFF: the game finds no save and starts new. */
     memset(FLASH_BASE, 0xFF, sizeof(FLASH_BASE));
 

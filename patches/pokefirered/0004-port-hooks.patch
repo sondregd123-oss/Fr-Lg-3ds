@@ -29,11 +29,21 @@ to an upstream file is behind PORTABLE, so the GBA build is unchanged.
   `const void *` as FireRed's syscall.h declares (Emerald's take
   `const u32 *`), converting on entry.
 - src/platform/gba_fast_draw.c (added by 0002): the software renderer
-  takes gIntrTable from main.h (FireRed's is not const) and defines
+  draws 256-colour text backgrounds (FireRed's title logo; its fast
+  paths unpacked 16-colour tiles only, and its blank-line shortcut read
+  tile data at 16-colour offsets): each of its four background paths
+  fetches a 256-colour layer's pixels through GetBg8bppPixel and passes
+  them through its own window and blending code. It also takes
+  gIntrTable from main.h (FireRed's is not const) and defines
   TILE_WIDTH/TILE_HEIGHT, which FireRed's gba/defines.h lacks.
+- src/platform/gba_easy_draw.c (added by 0002; not built by default):
+  takes gIntrTable from main.h, so it builds for FireRed.
 - src/stub.c (added by 0002): FireRed implements HandleLinkConnection,
   rfu_initializeAPI, InitRFUAPI and the MultiBoot* functions in C,
-  which the port builds, so Emerald's stubs for them are removed.
+  which the port builds, so Emerald's stubs for them are removed;
+  RegisterRamReset is implemented by the port's bridge (it must set the
+  affine backgrounds' scale to 1.0, as the BIOS does, or Oak's affine
+  BG2 in the new-game speech is invisible).
 
 diff --git a/sound/music_player_table.inc b/sound/music_player_table.inc
 index f542389..c50f66f 100644
@@ -238,8 +248,22 @@ index cab352c..0e1cbe6 100644
      int remaining = CPUReadMemory(src) >> 8;
      int padding = (4 - remaining) & 0x3;
      int blockHeader;
+diff --git a/src/platform/gba_easy_draw.c b/src/platform/gba_easy_draw.c
+index ebcc94d..2968a73 100644
+--- a/src/platform/gba_easy_draw.c
++++ b/src/platform/gba_easy_draw.c
+@@ -26,7 +26,8 @@
+ #define WINMASK_CLR    (1 << 5)
+ #define WINMASK_WINOUT  (1 << 6)
+ 
+-extern void (*const gIntrTable[])(void);
++// FireRed declares gIntrTable (non-const) in main.h.
++#include "main.h"
+ 
+ struct scanlineData {
+     uint16_t layers[4][DISPLAY_WIDTH];
 diff --git a/src/platform/gba_fast_draw.c b/src/platform/gba_fast_draw.c
-index 952b416..8b67c68 100644
+index 952b416..6ee8bfa 100644
 --- a/src/platform/gba_fast_draw.c
 +++ b/src/platform/gba_fast_draw.c
 @@ -30,7 +30,12 @@
@@ -256,11 +280,160 @@ index 952b416..8b67c68 100644
  
  struct scanlineData {
      uint16_t bgcnts[4];
+@@ -125,6 +130,28 @@ static bool winCheckHorizontalBounds(u16 left, u16 right, u16 xpos)
+         return (xpos >= left && xpos < right);
+ }
+ 
++// FireRed draws some text-mode backgrounds in 256 colours (the title logo is
++// one). The fast paths below unpack 16-colour tiles only, so for a 256-colour
++// background each of them fetches its pixels here: one byte per pixel, the
++// tile flipped as its map entry says. The pixel then goes through the same
++// window and blending code as a 16-colour one, with palette 0.
++static inline uint32_t GetBg8bppPixel(const uint16_t *bgmap, const uint8_t *bgtiles,
++                                      unsigned int startTileYLoc, unsigned int tileY,
++                                      unsigned int px, bool wideMap)
++{
++    unsigned int tileX = px >> 3;
++    uint32_t entry = (tileX > 31 && wideMap) ? bgmap[startTileYLoc + (tileX & 31) + 0x400]
++                                             : bgmap[startTileYLoc + (tileX & 31)];
++    unsigned int tx = px & 7;
++    unsigned int ty = tileY;
++
++    if (entry & (1 << 10))
++        tx = 7 - tx;
++    if (entry & (1 << 11))
++        ty = 7 - ty;
++    return bgtiles[(entry & 0x3FF) * 64 + ty * 8 + tx];
++}
++
+ static void RenderBGScanlineWinBlend(int bgNum, uint16_t control, uint16_t hoffs, uint16_t voffs, int lineNum, uint16_t *line, struct scanlineData* scanline, bool windowsEnabled)
+ {
+     unsigned int charBaseBlock = (control >> 2) & 3;
+@@ -165,7 +192,7 @@ static void RenderBGScanlineWinBlend(int bgNum, uint16_t control, uint16_t hoffs
+     uint32_t lineTile = ((lineNum + voffs) & 0xFF) / 8;
+     uint32_t firstTile = bgmap[lineTile*32] & 0x3FF;
+     uint32_t firstTileData = *(uint32_t*)&bgtiles[(firstTile * 32) + ((lineTile & 7) * bitsPerPixel)];
+-    if (firstTileData == 0 && mapWidthInPixels > 256)
++    if (firstTileData == 0 && mapWidthInPixels > 256 && !(control & BGCNT_256COLOR))
+     {
+         for (uint32_t i = 1; i < 32; i++)
+         {
+@@ -237,6 +264,20 @@ static void RenderBGScanlineWinBlend(int bgNum, uint16_t control, uint16_t hoffs
+             } \
+         }
+     
++    if (control & BGCNT_256COLOR)
++    {
++        bool wideMap = mapWidthInPixels > 256;
++
++        paletteNum = 0;
++        for (x = 0; x < DISPLAY_WIDTH; x++)
++        {
++            pixel = GetBg8bppPixel(bgmap, bgtiles, startTileYLoc, tileY,
++                                   (xx + x) & (wideMap ? 0x1FF : 0xFF), wideMap);
++            writeBgPixelWin(pixel, x)
++        }
++        return;
++    }
++
+     if (entry & (1 << 11))
+         tileLoc = (tileNum * (bitsPerPixel * 8)) + (7 - tileY)*bitsPerPixel;
+     else
+@@ -415,7 +456,7 @@ static void RenderBGScanlineWin(int bgNum, uint16_t control, uint16_t hoffs, uin
+     uint32_t lineTile = ((lineNum + voffs) & 0xFF) / 8;
+     uint32_t firstTile = bgmap[lineTile*32] & 0x3FF;
+     uint32_t firstTileData = *(uint32_t*)&bgtiles[(firstTile * 32) + ((lineTile & 7) * bitsPerPixel)];
+-    if (firstTileData == 0 && mapWidthInPixels > 256)
++    if (firstTileData == 0 && mapWidthInPixels > 256 && !(control & BGCNT_256COLOR))
+     {
+         for (uint32_t i = 1; i < 32; i++)
+         {
+@@ -470,6 +511,20 @@ static void RenderBGScanlineWin(int bgNum, uint16_t control, uint16_t hoffs, uin
+             } \
+         }
+     
++    if (control & BGCNT_256COLOR)
++    {
++        bool wideMap = mapWidthInPixels > 256;
++
++        paletteNum = 0;
++        for (x = 0; x < DISPLAY_WIDTH; x++)
++        {
++            pixel = GetBg8bppPixel(bgmap, bgtiles, startTileYLoc, tileY,
++                                   (xx + x) & (wideMap ? 0x1FF : 0xFF), wideMap);
++            writeBgPixelWin(pixel, x)
++        }
++        return;
++    }
++
+     if (entry & (1 << 11))
+         tileLoc = (tileNum * (bitsPerPixel * 8)) + (7 - tileY)*bitsPerPixel;
+     else
+@@ -650,7 +705,7 @@ static void RenderBGScanlineBlend(int bgNum, uint16_t control, uint16_t hoffs, u
+     uint32_t lineTile = ((lineNum + voffs) & 0xFF) / 8;
+     uint32_t firstTile = bgmap[lineTile*32] & 0x3FF;
+     uint32_t firstTileData = *(uint32_t*)&bgtiles[(firstTile * 32) + ((lineTile & 7) * bitsPerPixel)];
+-    if (firstTileData == 0 && mapWidthInPixels > 256)
++    if (firstTileData == 0 && mapWidthInPixels > 256 && !(control & BGCNT_256COLOR))
+     {
+         for (uint32_t i = 1; i < 32; i++)
+         {
+@@ -712,6 +767,20 @@ static void RenderBGScanlineBlend(int bgNum, uint16_t control, uint16_t hoffs, u
+         mask[x] = 1 << bgNum; \
+     }
+     
++    if (control & BGCNT_256COLOR)
++    {
++        bool wideMap = mapWidthInPixels > 256;
++
++        paletteNum = 0;
++        for (x = 0; x < DISPLAY_WIDTH; x++)
++        {
++            pixel = GetBg8bppPixel(bgmap, bgtiles, startTileYLoc, tileY,
++                                   (xx + x) & (wideMap ? 0x1FF : 0xFF), wideMap);
++            writeBgPixel(pixel, x)
++        }
++        return;
++    }
++
+     if (entry & (1 << 11))
+         tileLoc = (tileNum * (bitsPerPixel * 8)) + (7 - tileY)*bitsPerPixel;
+     else
+@@ -890,7 +959,7 @@ static void RenderBGScanlineNoEffect(int bgNum, uint16_t control, uint16_t hoffs
+     uint32_t lineTile = ((lineNum + voffs) & 0xFF) / 8;
+     uint32_t firstTile = bgmap[lineTile*32] & 0x3FF;
+     uint32_t firstTileData = *(uint32_t*)&bgtiles[(firstTile * 32) + ((lineTile & 7) * bitsPerPixel)];
+-    if (firstTileData == 0 && mapWidthInPixels > 256)
++    if (firstTileData == 0 && mapWidthInPixels > 256 && !(control & BGCNT_256COLOR))
+     {
+         for (uint32_t i = 1; i < 32; i++)
+         {
+@@ -941,6 +1010,20 @@ static void RenderBGScanlineNoEffect(int bgNum, uint16_t control, uint16_t hoffs
+             mask[x] = 1 << bgNum; \
+         } \
+     
++    if (control & BGCNT_256COLOR)
++    {
++        bool wideMap = mapWidthInPixels > 256;
++
++        paletteNum = 0;
++        for (x = 0; x < DISPLAY_WIDTH; x++)
++        {
++            pixel = GetBg8bppPixel(bgmap, bgtiles, startTileYLoc, tileY,
++                                   (xx + x) & (wideMap ? 0x1FF : 0xFF), wideMap);
++            writeBgPixel(pixel, x)
++        }
++        return;
++    }
++
+     if (entry & (1 << 11))
+         tileLoc = (tileNum * (bitsPerPixel * 8)) + (7 - tileY)*bitsPerPixel;
+     else
 diff --git a/src/stub.c b/src/stub.c
-index f464d2f..1147be9 100644
+index f464d2f..8705986 100644
 --- a/src/stub.c
 +++ b/src/stub.c
-@@ -9,7 +9,10 @@
+@@ -9,10 +9,13 @@
  #define STUB_FUNC_QUIET(func) func {}
  #define STUB_FUNC_QUIET_BLOCK(func, block) func { block }
  
@@ -271,7 +444,11 @@ index f464d2f..1147be9 100644
 + * stubbed here. */
  STUB_FUNC_QUIET(void Task_InitUnionRoom())
  STUB_FUNC(int MultiBoot(struct MultiBootParam *mp))
- STUB_FUNC(void RegisterRamReset(u32 resetFlags))
+-STUB_FUNC(void RegisterRamReset(u32 resetFlags))
++/* RegisterRamReset is implemented by the port's bridge (3ds_game_bridge.c). */
+ STUB_FUNC(void IntrMain())
+ #ifdef PORT_BRIDGE
+ void GameCubeMultiBoot_Hash(void)
 @@ -55,8 +58,6 @@ STUB_FUNC(void GameCubeMultiBoot_Init())
  STUB_FUNC(void GameCubeMultiBoot_HandleSerialInterrupt())
  STUB_FUNC(void GameCubeMultiBoot_Quit())

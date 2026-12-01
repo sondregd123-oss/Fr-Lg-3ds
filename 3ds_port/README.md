@@ -41,13 +41,14 @@ applies at start-up. Bundled: the six script files, Mystery Event's script data
 (`data/mystery_event_msg.s`, its `.rodata` renamed to `script_data`) and all
 347 songs.
 
-## Status (milestone 2)
+## Status (milestones 2-4)
 
 The game runs its own loop and draws on the top screen: each frame the software
-renderer (`src/platform/gba_fast_draw.c`, from patch 0002) draws the 240x160
-picture line by line, running the H-blank and V-count interrupts and H-blank
-DMA, and the native side shows it scaled 1.5x (nearest pixel) and centred. The
-copyright screen, the intro and the title screen show; the title logo is
-garbled. The bottom screen is a log console with a frame counter. Not yet:
-audio (queued frames are dropped), saving to SD (saves stay in RAM) and soft
-reset (it exits).
+renderer (`src/platform/gba_fast_draw.c`, from patch 0002, with 256-colour
+text backgrounds added by patch 0004) draws the 240x160 picture line by line,
+running the H-blank and V-count interrupts and H-blank DMA, and the native side
+shows it scaled 1.5x (nearest pixel) and centred. The copyright screen, the
+intro, the title screen and the new-game speech show correctly, and the buttons
+reach the game. The bottom screen is a log console with a frame counter and the
+main GBA video registers (a debug aid). Not yet: audio (queued frames are
+dropped), saving to SD (saves stay in RAM) and soft reset (it exits).
