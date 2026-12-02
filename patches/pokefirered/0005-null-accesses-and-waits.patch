@@ -1,0 +1,640 @@
+FireRed 3DS change to pret/pokefirered ce6406d8c2eaf46d543c8a2606de0c3cb1951982:
+null accesses, waits and fixed addresses.
+
+What playing the game on the 3DS turned up. Everything is behind PORTABLE or
+UBFIX, so the GBA build is unchanged.
+
+- Null accesses, harmless on the GBA and a crash on the 3DS: screens whose
+  V-blank, H-blank or sprite callback runs once more after their memory was
+  freed, sprites destroyed before they exist, scripts without an argument.
+- Waits for interrupts that never come: DMA3 requests polled in a loop, and
+  the Wireless Adapter checks (link.c, librfu_rfu.c, union_room.c).
+- Reads past the end of sprite animation tables: Hyper Beam, Sludge, Sludge
+  Bomb and Acid.
+- load_save.c: the save blocks stay in place; the padding they move into on
+  the GBA is not there.
+- easy_chat_3.c: OAM by its name, not as VRAM + 0x1000000.
+- script.c: the null script ends instead of calling the BIOS's halt.
+
+diff --git a/src/battle_anim_effects_1.c b/src/battle_anim_effects_1.c
+index e70131f..746bbee 100644
+--- a/src/battle_anim_effects_1.c
++++ b/src/battle_anim_effects_1.c
+@@ -2378,7 +2378,12 @@ static void AnimHyperBeamOrb(struct Sprite* sprite)
+     u16 speed;
+     u16 animNum = Random();
+ 
++#ifdef UBFIX
++    // sSolarBeamBigOrbAnimTable has 7 anims: number 7 is past its end.
++    StartSpriteAnim(sprite, animNum % ARRAY_COUNT(sSolarBeamBigOrbAnimTable));
++#else
+     StartSpriteAnim(sprite, animNum % 8);
++#endif
+     sprite->x = GetBattlerSpriteCoord(gBattleAnimAttacker, BATTLER_COORD_X_2);
+     sprite->y = GetBattlerSpriteCoord(gBattleAnimAttacker, BATTLER_COORD_Y_PIC_OFFSET);
+     if (GetBattlerSide(gBattleAnimAttacker) != B_SIDE_PLAYER)
+diff --git a/src/battle_anim_poison.c b/src/battle_anim_poison.c
+index d22696a..2f63968 100644
+--- a/src/battle_anim_poison.c
++++ b/src/battle_anim_poison.c
+@@ -187,7 +187,16 @@ const struct SpriteTemplate gWaterBubbleSpriteTemplate =
+ static void AnimSludgeProjectile(struct Sprite *sprite)
+ {
+     if (!gBattleAnimArgs[3])
++#ifdef UBFIX
++    {
++        // The sprite has 1 anim: number 2 is past its end, where the GBA has
++        // sAnims_SludgeBombHit.
++        sprite->anims = sAnims_SludgeBombHit;
++        StartSpriteAnim(sprite, 0);
++    }
++#else
+         StartSpriteAnim(sprite, 2);
++#endif
+     InitSpritePosToAnimAttacker(sprite, 1);
+     sprite->data[0] = gBattleAnimArgs[2];
+     sprite->data[2] = GetBattlerSpriteCoord(gBattleAnimTarget, BATTLER_COORD_X_2);
+@@ -208,7 +217,16 @@ static void AnimAcidPoisonBubble(struct Sprite *sprite)
+     s16 l1, l2;
+ 
+     if (!gBattleAnimArgs[3])
++#ifdef UBFIX
++    {
++        // The sprite has 1 anim: number 2 is past its end, where the GBA has
++        // sAnims_SludgeBombHit.
++        sprite->anims = sAnims_SludgeBombHit;
++        StartSpriteAnim(sprite, 0);
++    }
++#else
+         StartSpriteAnim(sprite, 2);
++#endif
+     InitSpritePosToAnimAttacker(sprite, 1);
+     SetAverageBattlerPositions(gBattleAnimTarget, 1, &l1, &l2);
+     if (GetBattlerSide(gBattleAnimAttacker))
+diff --git a/src/battle_controllers.c b/src/battle_controllers.c
+index a2662c3..db0a941 100644
+--- a/src/battle_controllers.c
++++ b/src/battle_controllers.c
+@@ -1020,6 +1020,10 @@ void BtlController_EmitChosenMonReturnValue(u8 bufferId, u8 partyId, u8 *battleP
+ 
+     sBattleBuffersTransferData[0] = CONTROLLER_CHOSENMONRETURNVALUE;
+     sBattleBuffersTransferData[1] = partyId;
++#ifdef PORTABLE
++    // A cancelled choice gives no order (NULL).
++    if (battlePartyOrder != NULL)
++#endif
+     for (i = 0; i < (int)ARRAY_COUNT(gBattlePartyCurrentOrder); i++)
+         sBattleBuffersTransferData[2 + i] = battlePartyOrder[i];
+     PrepareBufferDataTransfer(bufferId, sBattleBuffersTransferData, 5);
+diff --git a/src/battle_script_commands.c b/src/battle_script_commands.c
+index 67f90a3..fd70689 100644
+--- a/src/battle_script_commands.c
++++ b/src/battle_script_commands.c
+@@ -3846,6 +3846,13 @@ static void Cmd_endselectionscript(void)
+     *(gBattlerAttacker + gBattleStruct->selectionScriptFinished) = TRUE;
+ }
+ 
++// Most scripts give no argument (NULL), which the GBA reads without harm.
++#ifdef PORTABLE
++#define ANIM_ARGUMENT(ptr) ((ptr) != NULL ? *(ptr) : 0)
++#else
++#define ANIM_ARGUMENT(ptr) (*(ptr))
++#endif
++
+ static void Cmd_playanimation(void)
+ {
+     const u16 *argumentPtr;
+@@ -3858,7 +3865,7 @@ static void Cmd_playanimation(void)
+      || gBattlescriptCurrInstr[2] == B_ANIM_SUBSTITUTE_FADE
+      || gBattlescriptCurrInstr[2] == B_ANIM_SILPH_SCOPED)
+     {
+-        BtlController_EmitBattleAnimation(BUFFER_A, gBattlescriptCurrInstr[2], *argumentPtr);
++        BtlController_EmitBattleAnimation(BUFFER_A, gBattlescriptCurrInstr[2], ANIM_ARGUMENT(argumentPtr));
+         MarkBattlerForControllerExec(gActiveBattler);
+         gBattlescriptCurrInstr += 7;
+     }
+@@ -3872,7 +3879,7 @@ static void Cmd_playanimation(void)
+           || gBattlescriptCurrInstr[2] == B_ANIM_SANDSTORM_CONTINUES
+           || gBattlescriptCurrInstr[2] == B_ANIM_HAIL_CONTINUES)
+     {
+-        BtlController_EmitBattleAnimation(BUFFER_A, gBattlescriptCurrInstr[2], *argumentPtr);
++        BtlController_EmitBattleAnimation(BUFFER_A, gBattlescriptCurrInstr[2], ANIM_ARGUMENT(argumentPtr));
+         MarkBattlerForControllerExec(gActiveBattler);
+         gBattlescriptCurrInstr += 7;
+     }
+@@ -3882,7 +3889,7 @@ static void Cmd_playanimation(void)
+     }
+     else
+     {
+-        BtlController_EmitBattleAnimation(BUFFER_A, gBattlescriptCurrInstr[2], *argumentPtr);
++        BtlController_EmitBattleAnimation(BUFFER_A, gBattlescriptCurrInstr[2], ANIM_ARGUMENT(argumentPtr));
+         MarkBattlerForControllerExec(gActiveBattler);
+         gBattlescriptCurrInstr += 7;
+     }
+@@ -3902,7 +3909,7 @@ static void Cmd_playanimation_var(void)
+      || *animationIdPtr == B_ANIM_SNATCH_MOVE
+      || *animationIdPtr == B_ANIM_SUBSTITUTE_FADE)
+     {
+-        BtlController_EmitBattleAnimation(BUFFER_A, *animationIdPtr, *argumentPtr);
++        BtlController_EmitBattleAnimation(BUFFER_A, *animationIdPtr, ANIM_ARGUMENT(argumentPtr));
+         MarkBattlerForControllerExec(gActiveBattler);
+         gBattlescriptCurrInstr += 10;
+     }
+@@ -3915,7 +3922,7 @@ static void Cmd_playanimation_var(void)
+           || *animationIdPtr == B_ANIM_SANDSTORM_CONTINUES
+           || *animationIdPtr == B_ANIM_HAIL_CONTINUES)
+     {
+-        BtlController_EmitBattleAnimation(BUFFER_A, *animationIdPtr, *argumentPtr);
++        BtlController_EmitBattleAnimation(BUFFER_A, *animationIdPtr, ANIM_ARGUMENT(argumentPtr));
+         MarkBattlerForControllerExec(gActiveBattler);
+         gBattlescriptCurrInstr += 10;
+     }
+@@ -3925,7 +3932,7 @@ static void Cmd_playanimation_var(void)
+     }
+     else
+     {
+-        BtlController_EmitBattleAnimation(BUFFER_A, *animationIdPtr, *argumentPtr);
++        BtlController_EmitBattleAnimation(BUFFER_A, *animationIdPtr, ANIM_ARGUMENT(argumentPtr));
+         MarkBattlerForControllerExec(gActiveBattler);
+         gBattlescriptCurrInstr += 10;
+     }
+diff --git a/src/battle_transition.c b/src/battle_transition.c
+index 8a23dfe..970fb11 100644
+--- a/src/battle_transition.c
++++ b/src/battle_transition.c
+@@ -632,6 +632,14 @@ bool8 IsBattleTransitionDone(void)
+     {
+         InitTransitionData();
+         FREE_AND_SET_NULL(sTransitionData);
++#ifdef PORTABLE
++        {
++            // The transition's VBlank and HBlank callbacks run once more: the
++            // GBA reads the BIOS at address 0 then, the 3DS would crash.
++            static EWRAM_DATA struct TransitionData sEndedTransitionData = {0};
++            sTransitionData = &sEndedTransitionData;
++        }
++#endif
+         DestroyTask(taskId);
+         return TRUE;
+     }
+diff --git a/src/dma3_manager.c b/src/dma3_manager.c
+index a3a2374..4c15629 100644
+--- a/src/dma3_manager.c
++++ b/src/dma3_manager.c
+@@ -14,6 +14,15 @@ static struct {
+ static volatile bool8 gDma3ManagerLocked;
+ static u8 gDma3RequestCursor;
+ 
++#ifdef PORTABLE
++// On the GBA the V-blank interrupt works through the requests even while the
++// game sits in a loop waiting for them (DoMapLoadLoop, the bag and party
++// menus). Without interrupts such a loop would never end, so once a request
++// has been asked about this often within a frame, they are processed there.
++#define MAX_POLLS_PER_FRAME 2000
++static u16 sPolls;
++#endif
++
+ void ClearDma3Requests(void)
+ {
+     int i;
+@@ -35,6 +44,10 @@ void ProcessDma3Requests(void)
+ {
+     u16 bytesTransferred;
+ 
++#ifdef PORTABLE
++    sPolls = 0;
++#endif
++
+     if (gDma3ManagerLocked)
+         return;
+ 
+@@ -166,6 +179,11 @@ s16 WaitDma3Request(s16 index)
+ {
+     int current = 0;
+ 
++#ifdef PORTABLE
++    if (++sPolls >= MAX_POLLS_PER_FRAME)
++        ProcessDma3Requests();
++#endif
++
+     if (index == -1)
+     {
+         for (; current < 0x80; current ++)
+diff --git a/src/easy_chat_3.c b/src/easy_chat_3.c
+index 81a27a6..7d46df2 100644
+--- a/src/easy_chat_3.c
++++ b/src/easy_chat_3.c
+@@ -578,7 +578,12 @@ bool8 LoadEasyChatGraphics(void)
+         DeactivateAllTextPrinters();
+         LoadEasyChatPals();
+         SetGpuRegsForEasyChatInit();
++#ifdef PORTABLE
++        // On the GBA OAM lies 0x1000000 after VRAM; here it is another array.
++        CpuFastFill(0, (void *)OAM, OAM_SIZE);
++#else
+         CpuFastFill(0, (void *)VRAM + 0x1000000, 0x400);
++#endif
+         break;
+     case 1:
+         DecompressAndLoadBgGfxUsingHeap(3, gEasyChatWindow_Gfx, 0, 0, 0);
+diff --git a/src/librfu_rfu.c b/src/librfu_rfu.c
+index 76e2158..1eb89ce 100644
+--- a/src/librfu_rfu.c
++++ b/src/librfu_rfu.c
+@@ -401,6 +401,12 @@ u32 rfu_REQBN_softReset_and_checkID(void)
+ 
+     if (REG_IME == 0)
+         return ERR_ID_CHECK_IME_DISABLE;
++#ifdef PORTABLE
++    // No adapter: what the check gives after 30 frames without an answer. Its
++    // waits need the timer and serial interrupts, which do not exist here.
++    REG_SIOCNT = SIO_MULTI_MODE;
++    return 0;
++#endif
+     AgbRFU_SoftReset();
+     rfu_STC_clearAPIVariables();
+     if ((id = AgbRFU_checkID(30)) == 0)
+diff --git a/src/link.c b/src/link.c
+index 84506bf..3a2689a 100644
+--- a/src/link.c
++++ b/src/link.c
+@@ -242,6 +242,10 @@ static const u8 sLinkErrorTextColor[] = { 0x00, 0x01, 0x02 };
+ 
+ bool8 IsWirelessAdapterConnected(void)
+ {
++#ifdef PORTABLE
++    // There is no adapter, and the check waits for interrupts from one.
++    return FALSE;
++#endif
+     if (QL_IS_PLAYBACK_STATE)
+         return FALSE;
+ 
+diff --git a/src/load_save.c b/src/load_save.c
+index 8b723dd..c2a2c84 100644
+--- a/src/load_save.c
++++ b/src/load_save.c
+@@ -58,12 +58,22 @@ void CheckForFlashMemory(void)
+ 
+ void ClearSav2(void)
+ {
++#ifdef PORTABLE
++    // The padding does not follow the block here (see SetSaveBlocksPointers).
++    CpuFill16(0, &gSaveBlock2, sizeof(struct SaveBlock2));
++#else
+     CpuFill16(0, &gSaveBlock2, sizeof(struct SaveBlock2) + sizeof(gSaveBlock2_DMA));
++#endif
+ }
+ 
+ void ClearSav1(void)
+ {
++#ifdef PORTABLE
++    // The padding does not follow the block here (see SetSaveBlocksPointers).
++    CpuFill16(0, &gSaveBlock1, sizeof(struct SaveBlock1));
++#else
+     CpuFill16(0, &gSaveBlock1, sizeof(struct SaveBlock1) + sizeof(gSaveBlock1_DMA));
++#endif
+ }
+ 
+ void SetSaveBlocksPointers(void)
+@@ -73,6 +83,12 @@ void SetSaveBlocksPointers(void)
+     void *oldSave = (void *)gSaveBlock1Ptr;
+ 
+     offset = (Random()) & ((SAVEBLOCK_MOVE_RANGE - 1) & ~3);
++#ifdef PORTABLE
++    // The blocks move to hinder cheat devices, into the padding declared after
++    // each. Nothing refers to the padding, so the 3DS linker drops it and they
++    // would move into each other.
++    offset = 0;
++#endif
+ 
+     gSaveBlock2Ptr = (void *)(&gSaveBlock2) + offset;
+     *sav1_LocalVar = (void *)(&gSaveBlock1) + offset;
+diff --git a/src/main.c b/src/main.c
+index 6243a4e..2b61fb1 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -241,6 +241,11 @@ static void InitMainCallbacks(void)
+     SetMainCallback2(CB2_InitCopyrightScreenAfterBootup);
+     gSaveBlock2Ptr = &gSaveBlock2;
+     gSaveBlock1Ptr = &gSaveBlock1;
++#ifdef PORTABLE
++    // The save is first loaded before SetSaveBlocksPointers. The GBA ignores
++    // the writes to address 0 that follow, the 3DS would crash.
++    gPokemonStoragePtr = &gPokemonStorage;
++#endif
+     gSaveBlock2.encryptionKey = 0;
+     gQuestLogPlaybackState = QL_PLAYBACK_STATE_STOPPED;
+ #if REVISION >= 0xA
+diff --git a/src/naming_screen.c b/src/naming_screen.c
+index deef705..32598a7 100644
+--- a/src/naming_screen.c
++++ b/src/naming_screen.c
+@@ -1038,6 +1038,12 @@ static void StartButtonFlash(struct Task *task, u8 button, u8 keepFlashing)
+ 
+ static void SpriteCB_Cursor(struct Sprite *sprite)
+ {
++#ifdef PORTABLE
++    // Runs once more after MainState_Exit has freed the screen's data; the GBA
++    // reads the BIOS at address 0 then, the 3DS would crash.
++    if (sNamingScreen == NULL)
++        return;
++#endif
+     if (sprite->animEnded)
+         StartSpriteAnim(sprite, 0);
+ 
+@@ -1784,6 +1790,12 @@ static u8 GetTextEntryPosition(void)
+ {
+     u8 i;
+ 
++#ifdef PORTABLE
++    // Runs once more after MainState_Exit has freed the screen's data; the GBA
++    // reads the BIOS at address 0 then, the 3DS would crash.
++    if (sNamingScreen == NULL)
++        return 0;
++#endif
+     for (i = 0; i < sNamingScreen->template->maxChars; i++)
+     {
+         if (sNamingScreen->textBuffer[i] == EOS)
+@@ -2021,6 +2033,12 @@ static void VBlankCB_NamingScreen(void)
+     LoadOam();
+     ProcessSpriteCopyRequests();
+     TransferPlttBuffer();
++#ifdef PORTABLE
++    // Runs once more after MainState_Exit has freed the screen's data; the GBA
++    // reads the BIOS at address 0 then, the 3DS would crash.
++    if (sNamingScreen == NULL)
++        return;
++#endif
+     SetGpuReg(REG_OFFSET_BG1VOFS, sNamingScreen->bg1vOffset);
+     SetGpuReg(REG_OFFSET_BG2VOFS, sNamingScreen->bg2vOffset);
+     SetGpuReg(REG_OFFSET_BG1CNT, GetGpuReg(REG_OFFSET_BG1CNT) & 0xFFFC); // clear priority bits
+diff --git a/src/overworld.c b/src/overworld.c
+index 339014d..0e5f099 100644
+--- a/src/overworld.c
++++ b/src/overworld.c
+@@ -439,7 +439,13 @@ static void LoadSaveblockObjEventScripts(void)
+     const struct ObjectEventTemplate * src = gMapHeader.events->objectEvents;
+     struct ObjectEventTemplate * savObjTemplates = gSaveBlock1Ptr->objectEventTemplates;
+ 
++#ifdef PORTABLE
++    // A map without object events has no list at all: the GBA reads the BIOS
++    // at address 0 then, the 3DS would crash.
++    for (i = 0; i < gMapHeader.events->objectEventCount && i < OBJECT_EVENT_TEMPLATES_COUNT; i++)
++#else
+     for (i = 0; i < OBJECT_EVENT_TEMPLATES_COUNT; i++)
++#endif
+     {
+         savObjTemplates[i].script = src[i].script;
+     }
+diff --git a/src/pokemon_storage_system_data.c b/src/pokemon_storage_system_data.c
+index ed09bdb..ad0f7bd 100644
+--- a/src/pokemon_storage_system_data.c
++++ b/src/pokemon_storage_system_data.c
+@@ -1854,6 +1854,11 @@ static bool8 SetMenuTextsForItem(void)
+ 
+ static void SpriteCB_CursorShadow(struct Sprite *sprite)
+ {
++#ifdef PORTABLE
++    // Can run once more after the data is freed.
++    if (gStorage == NULL)
++        return;
++#endif
+     sprite->x = gStorage->cursorSprite->x;
+     sprite->y = gStorage->cursorSprite->y + 20;
+ }
+diff --git a/src/pokemon_storage_system_misc.c b/src/pokemon_storage_system_misc.c
+index c753594..b35af34 100644
+--- a/src/pokemon_storage_system_misc.c
++++ b/src/pokemon_storage_system_misc.c
+@@ -1359,6 +1359,11 @@ void UnkUtil_Init(struct UnkUtil *util, struct UnkUtilData *data, u32 max)
+ void UnkUtil_Run(void)
+ {
+     u16 i;
++#ifdef PORTABLE
++    // The vblank callback can run this before UnkUtil_Init.
++    if (sUnkUtil == NULL)
++        return;
++#endif
+     if (sUnkUtil->numActive)
+     {
+         for (i = 0; i < sUnkUtil->numActive; i++)
+diff --git a/src/pokemon_storage_system_tasks.c b/src/pokemon_storage_system_tasks.c
+index fdc5250..6edb083 100644
+--- a/src/pokemon_storage_system_tasks.c
++++ b/src/pokemon_storage_system_tasks.c
+@@ -395,6 +395,12 @@ static void VBlankCB_PokeStorage(void)
+     ProcessSpriteCopyRequests();
+     UnkUtil_Run();
+     TransferPlttBuffer();
++#ifdef PORTABLE
++    // Can run once more after the data is freed: the GBA reads the BIOS at
++    // address 0 then, the 3DS would crash.
++    if (gStorage == NULL)
++        return;
++#endif
+     SetGpuReg(REG_OFFSET_BG2HOFS, gStorage->bg2_X);
+ }
+ 
+@@ -2458,6 +2464,11 @@ static void StopFlashingCloseBoxButton(void)
+ 
+ static void UpdateCloseBoxButtonFlash(void)
+ {
++#ifdef PORTABLE
++    // Can run once more after the data is freed.
++    if (gStorage == NULL)
++        return;
++#endif
+     if (gStorage->closeBoxFlashing && ++gStorage->closeBoxFlashTimer > 30)
+     {
+         gStorage->closeBoxFlashTimer = 0;
+diff --git a/src/pokemon_summary_screen.c b/src/pokemon_summary_screen.c
+index b3e3c77..1bde97e 100644
+--- a/src/pokemon_summary_screen.c
++++ b/src/pokemon_summary_screen.c
+@@ -3123,6 +3123,12 @@ static void VBlankCB_PokemonSummaryScreen(void)
+     ProcessSpriteCopyRequests();
+     TransferPlttBuffer();
+ 
++#ifdef PORTABLE
++    // Can run once more after the data is freed: the GBA reads the BIOS at
++    // address 0 then, the 3DS would crash.
++    if (sMonSummaryScreen == NULL)
++        return;
++#endif
+     if (sMonSummaryScreen->flippingPages == FALSE)
+         return;
+ 
+diff --git a/src/region_map.c b/src/region_map.c
+index d65f99f..efb097e 100644
+--- a/src/region_map.c
++++ b/src/region_map.c
+@@ -2922,6 +2922,11 @@ static u16 GetMapCursorY(void)
+ static u16 GetMapsecUnderCursor(void)
+ {
+     u8 mapsec;
++#ifdef PORTABLE
++    // No cursor outside the map (before it opens, after it closes).
++    if (sMapCursor == NULL)
++        return MAPSEC_NONE;
++#endif
+     if (sMapCursor->y < 0
+      || sMapCursor->y >= MAP_HEIGHT
+      || sMapCursor->x < 0
+@@ -2937,6 +2942,11 @@ static u16 GetMapsecUnderCursor(void)
+ static u16 GetDungeonMapsecUnderCursor(void)
+ {
+     u8 mapsec;
++#ifdef PORTABLE
++    // No cursor outside the map (before it opens, after it closes).
++    if (sMapCursor == NULL)
++        return MAPSEC_NONE;
++#endif
+     if (sMapCursor->y < 0
+      || sMapCursor->y >= MAP_HEIGHT
+      || sMapCursor->x < 0
+@@ -3613,6 +3623,11 @@ static void SetFlyIconInvisibility(u8 whichMap, u8 iconNum, bool8 invisible)
+         // Set for all fly icons
+         for (i = 0; i < NELEMS(sMapIcons->flyIcons); i++)
+         {
++#ifdef PORTABLE
++            // The array is larger than the number of icons made.
++            if (sMapIcons->flyIcons[i].sprite == NULL)
++                continue;
++#endif
+             if (sMapIcons->flyIcons[i].region == whichMap || whichMap == 0xFF)
+                 sMapIcons->flyIcons[i].sprite->invisible = invisible;
+         }
+@@ -3632,6 +3647,11 @@ static void SetDungeonIconInvisibility(u8 whichMap, u8 iconNum, bool8 invisible)
+         // Set for all dungeon icons
+         for (i = 0; i < NELEMS(sMapIcons->dungeonIcons); i++)
+         {
++#ifdef PORTABLE
++            // The array is larger than the number of icons made.
++            if (sMapIcons->dungeonIcons[i].sprite == NULL)
++                continue;
++#endif
+             if (sMapIcons->dungeonIcons[i].region == whichMap || whichMap == 0xFF)
+                 sMapIcons->dungeonIcons[i].sprite->invisible = invisible;
+         }
+diff --git a/src/script.c b/src/script.c
+index d0433bd..071772e 100644
+--- a/src/script.c
++++ b/src/script.c
+@@ -117,8 +117,14 @@ bool8 RunScriptCommand(struct ScriptContext *ctx)
+ 
+             if (ctx->scriptPtr == gNullScriptPtr)
+             {
++#ifdef PORTABLE
++                // svc 2 is another call on the 3DS; end the script instead.
++                ctx->mode = SCRIPT_MODE_STOPPED;
++                return FALSE;
++#else
+                 while (1)
+                     asm("svc 2"); // HALT
++#endif
+             }
+ 
+             cmdCode = *(ctx->scriptPtr);
+diff --git a/src/slot_machine.c b/src/slot_machine.c
+index aa5d4c6..ea42290 100644
+--- a/src/slot_machine.c
++++ b/src/slot_machine.c
+@@ -1277,6 +1277,11 @@ static void Task_SpinReels(u8 taskId)
+ 
+     s32 i;
+ 
++#ifdef PORTABLE
++    // Can run once more after the data is freed.
++    if (sSlotMachineState == NULL || sSlotMachineGfxManager == NULL)
++        return;
++#endif
+     for (i = 0; i < NUM_REELS; i++)
+     {
+         if (sSlotMachineState->reelIsSpinning[i] || sSlotMachineState->reelSubpixel[i] != 0)
+@@ -1874,6 +1879,12 @@ static void UpdateReelIconSprites(const s16 * reelPosPtr, const s16 * yposPtr)
+ static void HBlankCB_SlotMachine(void)
+ {
+     s32 vcount = REG_VCOUNT - 0x2B;
++#ifdef PORTABLE
++    // Can run once more after the data is freed: the GBA reads the BIOS at
++    // address 0 then, the 3DS would crash.
++    if (sSlotMachineGfxManager == NULL)
++        return;
++#endif
+     if (vcount < 0x54u)
+     {
+         *sSlotMachineGfxManager->reelIconAffineParamPtr = sReelIconAffineParams[vcount];
+diff --git a/src/sprite.c b/src/sprite.c
+index d0198d5..106bf2a 100644
+--- a/src/sprite.c
++++ b/src/sprite.c
+@@ -609,6 +609,11 @@ u8 CreateSpriteAndAnimate(const struct SpriteTemplate *template, s16 x, s16 y, u
+ 
+ void DestroySprite(struct Sprite *sprite)
+ {
++#ifdef PORTABLE
++    // Some screens destroy a sprite they have not made yet (NULL).
++    if (sprite == NULL)
++        return;
++#endif
+     if (sprite->inUse)
+     {
+         if (!sprite->usingSheet)
+@@ -888,6 +893,11 @@ void FreeSpriteOamMatrix(struct Sprite *sprite)
+ 
+ void DestroySpriteAndFreeResources(struct Sprite *sprite)
+ {
++#ifdef PORTABLE
++    // Some screens destroy a sprite they have not made yet (NULL).
++    if (sprite == NULL)
++        return;
++#endif
+     FreeSpriteTiles(sprite);
+     FreeSpritePalette(sprite);
+     FreeSpriteOamMatrix(sprite);
+diff --git a/src/trade_scene.c b/src/trade_scene.c
+index 98d1290..3b3261a 100644
+--- a/src/trade_scene.c
++++ b/src/trade_scene.c
+@@ -692,6 +692,11 @@ static void SetTradeGpuRegs(void)
+ 
+ static void VBlankCB_TradeAnim(void)
+ {
++#ifdef PORTABLE
++    // Can run once more after the data is freed: the GBA reads the BIOS at
++    // address 0 then, the 3DS would crash.
++    if (sTradeAnim != NULL)
++#endif
+     SetTradeGpuRegs();
+     LoadOam();
+     ProcessSpriteCopyRequests();
+diff --git a/src/trainer_card.c b/src/trainer_card.c
+index ab959d6..3669208 100644
+--- a/src/trainer_card.c
++++ b/src/trainer_card.c
+@@ -446,6 +446,12 @@ static void VBlankCB_TrainerCard(void)
+     LoadOam();
+     ProcessSpriteCopyRequests();
+     TransferPlttBuffer();
++#ifdef PORTABLE
++    // Can run once more after the data is freed: the GBA reads the BIOS at
++    // address 0 then, the 3DS would crash.
++    if (sTrainerCardDataPtr == NULL)
++        return;
++#endif
+     BlinkTimeColon();
+     if (sTrainerCardDataPtr->allowDMACopy)
+         DmaCopy16(3, &gScanlineEffectRegBuffers[0], &gScanlineEffectRegBuffers[1], 0x140);
+diff --git a/src/union_room.c b/src/union_room.c
+index 91bd92c..6b966b0 100644
+--- a/src/union_room.c
++++ b/src/union_room.c
+@@ -3517,7 +3517,7 @@ void InitUnionRoom(void)
+     struct WirelessLink_URoom * data;
+ 
+     sUnionRoomPlayerName[0] = EOS;
+-#if REVISION >= 0xA
++#if REVISION >= 0xA || defined(PORTABLE)
+     // The rest of this function is stubbed out, as if QL_IS_PLAYBACK_STATE is always true.
+ #else
+     if (QL_IS_PLAYBACK_STATE)

@@ -31,8 +31,13 @@ bool CtrPlatform_BeginFrame(void);
 #define CTR_GBA_WIDTH  240
 #define CTR_GBA_HEIGHT 160
 void CtrPlatform_DrawGbaFrame(const uint16_t *pixels);
-/* End of a frame: waits for the console's VBlank and presents. */
-void CtrPlatform_EndFrame(void);
+/* Whether there is time to draw this frame. The game steps 60 times a second
+ * whatever the picture costs: when a frame ran over, the next ones are stepped
+ * without being drawn until the game has caught up with the console. */
+bool CtrPlatform_ShouldDraw(void);
+/* End of a frame: presents it if it was drawn, then waits for the console's
+ * VBlank unless the game is behind it. */
+void CtrPlatform_EndFrame(bool drawn);
 /* Held buttons in the GBA's KEYINPUT bit order (1 = pressed): A, B, SELECT,
  * START, RIGHT, LEFT, UP, DOWN, R, L. The Circle Pad doubles the D-pad. */
 uint16_t CtrPlatform_GbaKeys(void);
@@ -41,6 +46,7 @@ void CtrPlatform_Shutdown(void);
 /* Sound (3ds_audio.c). Init returns false, and the game runs silent, when NDSP
  * is unavailable (no DSP firmware). Queue takes one mixer frame: `frames`
  * interleaved stereo samples as 32-bit values with 1 << 23 to full scale. */
+#define CTR_AUDIO_RATE 42060 /* 701 samples x 60 frames */
 bool CtrAudio_Init(void);
 void CtrAudio_Queue(const int32_t *interleaved, int frames);
 void CtrAudio_Shutdown(void);

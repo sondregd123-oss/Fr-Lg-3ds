@@ -28,8 +28,6 @@
 
 #include "3ds_platform.h"
 
-/* 701 x 60: what the mixer produces per second at 60 frames. */
-#define AUDIO_SAMPLE_RATE  42060
 /* Eight frames is 133 ms of headroom; TARGET_DEPTH is where the queue sits. */
 #define AUDIO_BUFFERS      8
 #define AUDIO_TARGET_DEPTH 3
@@ -67,7 +65,7 @@ bool CtrAudio_Init(void)
     }
     memset(sSamples, 0, AUDIO_BUFFERS * AUDIO_MAX_FRAMES * 2 * sizeof(int16_t));
 
-    sRate = (float)AUDIO_SAMPLE_RATE;
+    sRate = (float)CTR_AUDIO_RATE;
     ndspSetOutputMode(NDSP_OUTPUT_STEREO);
     ndspChnReset(0);
     ndspChnSetInterp(0, NDSP_INTERP_LINEAR);
@@ -83,7 +81,7 @@ bool CtrAudio_Init(void)
         sWave[i].status = NDSP_WBUF_DONE;
     sNext = 0;
     sReady = true;
-    printf("NDSP ready: stereo %d Hz\n", AUDIO_SAMPLE_RATE);
+    printf("NDSP ready: stereo %d Hz\n", CTR_AUDIO_RATE);
     return true;
 }
 
@@ -122,7 +120,7 @@ static void CorrectDrift(unsigned queued)
         trim = AUDIO_TRIM_MAX;
     else if (trim < -AUDIO_TRIM_MAX)
         trim = -AUDIO_TRIM_MAX;
-    rate = (float)AUDIO_SAMPLE_RATE * (1.0f + trim);
+    rate = (float)CTR_AUDIO_RATE * (1.0f + trim);
     if (rate != sRate)
     {
         sRate = rate;

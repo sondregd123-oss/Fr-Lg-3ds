@@ -5,8 +5,9 @@ A native Nintendo 3DS port of Pokémon FireRed, built on the
 adapted from [Emerald 3DS](https://github.com/ZallaxDev/emerald-3ds) by Zallax
 and contributors.
 
-**Status:** setup. The first goal is to boot to the title screen on the top
-screen with working input, audio and saving.
+**Status:** the game runs on the top screen at the GBA's own resolution, with
+buttons, sound and saving. See `3ds_port/README.md` for what works and what does
+not.
 
 This repository holds only the port: its patches to the decompilation, the
 3DS backend and the tools. It contains no game content.
@@ -15,7 +16,7 @@ This repository holds only the port: its patches to the decompilation, the
 |---|---|
 | `upstream.lock` | The pinned pret/pokefirered and agbcc commits |
 | `patches/pokefirered/` | The port's changes to the decompilation, applied in order |
-| `3ds_port/` | The 3DS backend (to come) |
+| `3ds_port/` | The 3DS backend |
 | `tools/bootstrap.py` | Builds a full tree: pinned upstream + patches + port |
 
 ## Requirements (Windows)
@@ -35,7 +36,7 @@ This repository holds only the port: its patches to the decompilation, the
 
 ```sh
 python tools/bootstrap.py            # pinned upstream + patches -> build/upstream
-python tools/bootstrap.py --make     # also builds the decomp tools there
+python tools/bootstrap.py --make     # also builds the game: 3ds_port/pokefirered_3ds.3dsx
 python tools/bootstrap.py --clean    # start again from the pinned commit
 ```
 

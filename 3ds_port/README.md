@@ -11,23 +11,65 @@ joined by the plain C calls in `include/3ds_platform.h`.
 
 | Path | What |
 |---|---|
-| `Makefile` | `make`: the `.3dsx`; `make objs`: everything the link takes; `make data`: the data alone |
+| `Makefile` | `make`: the `.3dsx`; `make objs`: everything the link takes; `make data`: the data alone; `make verify`: the tests that run on the PC |
 | `include/3ds_platform.h` | the boundary between native and bridge units |
 | `compat/port_platform.h` | the bridge API game units call |
 | `compat/port_audio_protocol.h` | how m4a.c describes song commands to the backend |
 | `compat/port_log.h` | `PORT_LOG` for game units |
-| `src/main_3ds.c` | native: entry point, console, RomFS, frame pacing, buttons |
-| `src/3ds_game_bridge.c` | bridge: the emulated GBA's registers and BIOS gaps, the frame boundary (`VBlankIntrWait`), flash, entry into `AgbMain` |
+| `src/main_3ds.c` | native: entry point, console, RomFS, the top screen, frame pacing, buttons |
+| `src/3ds_fault.c`, `include/3ds_fault.h` | native: lets a null access do nothing, as on the GBA (see below) |
+| `src/3ds_audio.c` | native: the mixer's frames to NDSP |
+| `src/3ds_game_bridge.c` | bridge: the emulated GBA's registers and BIOS gaps, the frame boundary (`VBlankIntrWait`), soft reset, entry into `AgbMain` |
+| `src/3ds_ppu.c`, `include/3ds_ppu.h` | the GBA picture, line by line, in software |
+| `src/3ds_save.c` | bridge: the cartridge's flash as a file on the SD card |
 | `src/3ds_script_loader.c` | bridge: fills the script and song regions from RomFS at start-up |
+| `src/3ds_test.c` | bridge: scripted test runs (see below) |
+| `src/game_begin.s`, `src/game_end.s` | mark where the game's variables begin and end, for soft reset |
+| `tests/ppu_test.c` | checks the renderer against a plain, slow one (`make verify`) |
+| `tests/fault_test.c` | checks the fault handler's instruction decoder (`make verify`) |
 | `scripts/ctr_bundle.py` | the bundling mechanism (see below) |
 | `scripts/gen_script_bundle.py`, `scripts/gen_sound_bundle.py` | its script and song halves |
 
 ## The frame
 
 `AgbMain` keeps its own loop. Every `VBlankIntrWait` is the frame boundary:
-the bridge runs the game's VBlank handler as the GBA would, then the native
-side waits for the console's VBlank, presents, and reads the buttons into
-`REG_KEYINPUT`.
+the bridge draws the 160 lines, running the H-blank and V-count interrupts and
+the H-blank DMA between them, then runs the game's VBlank handler as the GBA
+would. The native side puts the picture on the top screen at the GBA's own
+size, 240x160 in the middle of 400x240, waits for the console's VBlank and reads
+the buttons into `REG_KEYINPUT`. When the console is too slow for 60 pictures a
+second, pictures are skipped (three in a row at most) and the game keeps its
+speed.
+
+## Struct layout
+
+The GBA's compilers round every struct up to four bytes (`-mabi=apcs-gnu`), the
+3DS's do not. The game depends on it, and the save file is made of its structs,
+so game units are built with `-mstructure-size-boundary=32`. Every struct of the
+game then has the GBA's layout, and `3ds_game_bridge.c` checks the save blocks'
+sizes when it is compiled.
+
+## Null accesses
+
+On the GBA, address 0 is the BIOS: reading it gives a useless number, writing it
+does nothing, and the game does both in many places (typically a screen's V-blank
+handler running once more after the screen freed its data). On the 3DS it is a
+crash. The places found are guarded under `PORTABLE` in
+`patches/pokefirered/0005-null-accesses-and-waits.patch`. For those not found,
+`src/3ds_fault.c` catches the data abort, gives 0 to a load, drops a store and
+goes on; the bottom screen says where it was, for `addr2line` on the `.elf`.
+
+## Saving
+
+`sdmc:/3ds/pokefirered/pokefirered.sav` is the cartridge's 128 KiB flash, the
+format emulators use for a FireRed save. Each write changes only its own range of
+the file, so the older of the game's two save slots survives a write cut short.
+
+## Test runs
+
+If `sdmc:/3ds/pokefirered/test/script.txt` exists, the buttons come from it and
+the game writes pictures and timings beside it, with a save file of its own.
+`src/3ds_test.c` describes the commands. Without the file it does nothing.
 
 ## Script and song data
 
@@ -41,14 +83,11 @@ applies at start-up. Bundled: the six script files, Mystery Event's script data
 (`data/mystery_event_msg.s`, its `.rodata` renamed to `script_data`) and all
 347 songs.
 
-## Status (milestones 2-4)
+## Status
 
-The game runs its own loop and draws on the top screen: each frame the software
-renderer (`src/platform/gba_fast_draw.c`, from patch 0002, with 256-colour
-text backgrounds added by patch 0004) draws the 240x160 picture line by line,
-running the H-blank and V-count interrupts and H-blank DMA, and the native side
-shows it scaled 1.5x (nearest pixel) and centred. The copyright screen, the
-intro, the title screen and the new-game speech show correctly, and the buttons
-reach the game. The bottom screen is a log console with a frame counter and the
-main GBA video registers (a debug aid). Not yet: audio (queued frames are
-dropped), saving to SD (saves stay in RAM) and soft reset (it exits).
+The game runs from the intro through a new game: it has the GBA's picture,
+buttons, saving and loading, and soft reset (A+B+START+SELECT). Sound is sent to
+NDSP, which needs the console's DSP firmware (`sdmc:/3ds/dspfirm.cdc`, dumped
+with the DSP1 homebrew); without it the game is silent. The bottom screen is a
+console with the log and timings. Not there: the link cable and the wireless
+adapter, and anything on the bottom screen.

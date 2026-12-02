@@ -7,6 +7,7 @@
 #   make            pokefirered_3ds.3dsx, with the script and song bundles in RomFS
 #   make objs       compile and assemble everything the link takes
 #   make -k objs    keep going past errors, to see them all
+#   make verify     tests that run on the PC
 #   make clean
 #
 # Game translation units are the decompilation's C sources, built for the
@@ -58,6 +59,12 @@ GAMEFLAGS += -Wno-trigraphs
 GAMEFLAGS += -iquote $(abspath compat) -iquote $(abspath include) -iquote $(abspath $(ROOT)/include)
 GAMEFLAGS += -iquote $(abspath $(ROOT)/include/constants) -iquote $(abspath $(ROOT))
 GAMECFLAGS := $(filter-out -Werror,$(CFLAGS)) -fsigned-char -fno-strict-aliasing
+# The GBA's compilers round every struct up to 4 bytes (-mabi=apcs-gnu); the 3DS
+# ABI does not. The game counts on it (it steps through 8-byte animation
+# commands that would be 6 bytes), and the save file is made of these structs.
+# GCC calls the option deprecated but has no other; the game and the bridge share
+# no such struct with libctru. The bridge checks the sizes when it is compiled.
+GAMECFLAGS += -mstructure-size-boundary=32
 GAMECFLAGS += -Wno-error=incompatible-pointer-types -Wno-error=int-conversion -Wno-error=implicit-function-declaration
 
 GAME_C_SRCS := $(wildcard $(ROOT)/src/*.c $(ROOT)/src/*/*.c)
@@ -67,12 +74,6 @@ GAME_C_SRCS := $(foreach s,$(GAME_C_SRCS),$(if $(findstring .inc.c,$(s)),,$(s)))
 # state (the bridge provides no-op AGBPrintInit/AGBAssert).
 GBA_ONLY_C := $(ROOT)/src/berry_fix_program.c $(ROOT)/src/isagbprn.c
 GAME_C_SRCS := $(filter-out $(GBA_ONLY_C),$(GAME_C_SRCS))
-# The software GBA renderer (src/platform/, from patch 0002): the faster of its
-# two versions, which patch 0004 teaches 256-colour text backgrounds (FireRed's
-# title logo). gba_easy_draw.c builds empty without its own define: it handles
-# them too, but runs at about a quarter of the speed and loses the title
-# screen's sprite window.
-build/root/src/platform/gba_fast_draw.o: GAMECFLAGS += -DRENDERER_FAST_DRAW
 GAME_C_OBJS := $(patsubst $(ROOT)/%.c,build/root/%.o,$(GAME_C_SRCS))
 
 # Game data and songs: the GBA's assembly, assembled for the ARM11 with the same
@@ -105,26 +106,34 @@ SCRIPT_DATA_OBJS := $(patsubst %,build/root/data/%.o,battle_ai_scripts battle_an
 LINKED_DATA_OBJS := $(filter-out $(SCRIPT_DATA_OBJS),$(GAME_DATA_OBJS))
 BUNDLE_OBJS := build/3ds_script_blob.o build/3ds_script_keep.o build/3ds_song_blob.o
 PYTHON ?= python
+PORT_HEADERS := $(wildcard include/*.h compat/*.h)
 
 # Bridge units: the port's own files that live on the game side of the
 # boundary (game flags and headers, C library only, no libctru).
-BRIDGE_SRCS := src/3ds_script_loader.c src/3ds_game_bridge.c
+BRIDGE_SRCS := src/3ds_script_loader.c src/3ds_game_bridge.c src/3ds_save.c src/3ds_test.c
 BRIDGE_OBJS := $(patsubst src/%.c,build/bridge/%.o,$(BRIDGE_SRCS))
 
 # Native units: libctru, -Werror, no game headers.
-NATIVE_SRCS := src/main_3ds.c src/3ds_audio.c
+NATIVE_SRCS := src/main_3ds.c src/3ds_audio.c src/3ds_ppu.c src/3ds_fault.c
 NATIVE_OBJS := $(patsubst src/%.c,build/native/%.o,$(NATIVE_SRCS))
 NATIVE_CFLAGS := $(CFLAGS) -D__3DS__ -I$(CTRULIB)/include -iquote include
 
 TARGET := pokefirered_3ds
-LINK_OBJS := $(GAME_C_OBJS) $(BRIDGE_OBJS) $(NATIVE_OBJS) $(LINKED_DATA_OBJS) $(BUNDLE_OBJS)
+# The picture is most of a frame's work. Tile rows are read as words.
+build/native/3ds_ppu.o: NATIVE_CFLAGS += -O3 -fno-strict-aliasing
+
+# A soft reset puts every variable between game_begin.o and game_end.o back as
+# at start-up, so the order matters here. bios.c stays outside: it holds the
+# save's mirror, and the bridge resets the rest of it.
+RESET_OBJS := $(filter-out build/root/src/platform/bios.o,$(GAME_C_OBJS))
+LINK_OBJS := build/game_begin.o $(RESET_OBJS) build/game_end.o build/root/src/platform/bios.o $(BRIDGE_OBJS) $(NATIVE_OBJS) $(LINKED_DATA_OBJS) $(BUNDLE_OBJS)
 # The script keep table is referenced by nothing in the executable; -u makes it
 # a root for --gc-sections, so the handlers the scripts call stay linked.
 LDFLAGS := -specs=3dsx.specs -g $(ARCH) -Wl,-Map,$(TARGET).map -Wl,--gc-sections \
 	-Wl,-u,__ctr_script_keep -L$(CTRULIB)/lib
 LIBS := -lctru -lm
 
-.PHONY: all objs data clean
+.PHONY: all objs data clean verify
 all: $(TARGET).3dsx
 objs: $(GAME_C_OBJS) $(BRIDGE_OBJS) $(NATIVE_OBJS) data
 
@@ -153,11 +162,11 @@ build/$(TARGET).smdh: Makefile
 $(TARGET).3dsx: $(TARGET).elf build/romfs.stamp build/$(TARGET).smdh
 	"$(THREEDSXTOOL)" $(TARGET).elf $@ --smdh=build/$(TARGET).smdh --romfs=romfs
 
-build/native/%.o: src/%.c Makefile
+build/native/%.o: src/%.c Makefile $(PORT_HEADERS)
 	@mkdir -p $(dir $@)
 	"$(CC)" $(NATIVE_CFLAGS) -c -o $@ $<
 
-build/bridge/%.o: src/%.c Makefile
+build/bridge/%.o: src/%.c Makefile $(PORT_HEADERS)
 	@mkdir -p $(dir $@)
 	"$(CC)" $(GAMEFLAGS) $(GAMECFLAGS) -c -o $@ $<
 # What the link takes from the data: the linked data objects and the regions
@@ -169,6 +178,10 @@ build/3ds_script_blob.s build/3ds_script_keep.s &: $(SCRIPT_DATA_OBJS) scripts/g
 
 build/3ds_song_blob.s: $(GAME_SONG_OBJS) scripts/gen_sound_bundle.py scripts/ctr_bundle.py
 	DEVKITARM="$(DEVKITARM)" "$(PYTHON)" scripts/gen_sound_bundle.py --port-dir . --blob
+
+build/game_%.o: src/game_%.s
+	@mkdir -p $(dir $@)
+	"$(AS)" $(ASFLAGS) -o $@ $<
 
 build/%.o: build/%.s
 	"$(AS)" $(ASFLAGS) -o $@ $<
@@ -201,6 +214,16 @@ build/root/data/%.o: $(ROOT)/data/%.s Makefile
 build/root/sound/songs/midi/%.o: $(ROOT)/sound/songs/midi/%.s Makefile
 	@mkdir -p $(dir $@)
 	$(ASM_PSEUDO_OP_CONV) $< | "$(AS)" $(ASFLAGS) -I$(ROOT)/sound -o $@
+
+# Tests that run on the PC, with its own compiler.
+HOST_CC ?= gcc
+verify:
+	@mkdir -p build
+	"$(HOST_CC)" -O2 -Wall -Wextra -Werror -std=gnu99 -fno-strict-aliasing -iquote include \
+		tests/ppu_test.c src/3ds_ppu.c -o build/ppu_test$(EXESUFFIX)
+	build/ppu_test$(EXESUFFIX)
+	"$(HOST_CC)" -O2 -Wall -Wextra -Werror -std=gnu99 -iquote include 		tests/fault_test.c src/3ds_fault.c -o build/fault_test$(EXESUFFIX)
+	build/fault_test$(EXESUFFIX)
 
 clean:
 	rm -rf build romfs $(TARGET).elf $(TARGET).3dsx $(TARGET).map

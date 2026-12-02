@@ -1,8 +1,8 @@
 /*
  * Native entry point and platform services (libctru).
  *
- * The top screen shows the GBA picture, scaled 1.5x (nearest pixel) to
- * 360x240 and centred, written straight into the framebuffer. The bottom
+ * The top screen shows the GBA picture at its own size, 240x160, centred with
+ * a black border and written straight into the framebuffer. The bottom
  * screen is a text console for the log and a frame counter. Frames are paced
  * by the console's VBlank, and the buttons are read for the game.
  *
@@ -18,21 +18,25 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "3ds_fault.h"
 #include "3ds_platform.h"
+#include "3ds_test.h"
+
+/* libctru gives the main thread 32 KiB. */
+u32 __stacksize__ = 256 * 1024;
 
 /* PORT_LOG (compat/port_log.h) from game units lands on the console. */
 unsigned char g_PortLogActive = 1;
 
 static bool sRomfs;
-static uint32_t sFrames;
 
 /* ── Top screen ───────────────────────────────────────────────────────────── */
 #define TOP_WIDTH  400
 #define TOP_HEIGHT 240
-/* The GBA picture scaled 1.5x: 360x240, with 20-pixel black margins. */
-#define VIEW_WIDTH  (CTR_GBA_WIDTH * 3 / 2)
-#define VIEW_HEIGHT (CTR_GBA_HEIGHT * 3 / 2)
-#define VIEW_LEFT   ((TOP_WIDTH - VIEW_WIDTH) / 2)
+/* One GBA pixel is one screen pixel, so the picture has black margins of 80
+ * pixels left and right and 40 above and below. */
+#define VIEW_LEFT  ((TOP_WIDTH - CTR_GBA_WIDTH) / 2)
+#define VIEW_TOP   ((TOP_HEIGHT - CTR_GBA_HEIGHT) / 2)
 
 /* GBA BGR555 to the framebuffer's RGB565, for every 15-bit colour. */
 static u16 sColor565[0x8000];
@@ -52,12 +56,6 @@ static void InitTopScreen(void)
     gfxSetDoubleBuffering(GFX_TOP, true);
 }
 
-/*
- * Scaling by 1.5 repeats every other GBA column and row: GBA pixels 0, 1, 2, 3
- * become screen pixels 0-1, 2, 3-4, 5. So each GBA pixel is converted once,
- * written as rows a, a, b down its screen column, and an even GBA column's
- * screen column is copied once more beside it.
- */
 void CtrPlatform_DrawGbaFrame(const uint16_t *pixels)
 {
     u16 width, height;
@@ -74,25 +72,15 @@ void CtrPlatform_DrawGbaFrame(const uint16_t *pixels)
     }
     for (u32 sx = 0; sx < CTR_GBA_WIDTH; sx++)
     {
-        u32 x = VIEW_LEFT + (sx & 1 ? (sx * 3 + 1) / 2 : sx * 3 / 2);
-        u16 *column = fb + x * TOP_HEIGHT;
         /* Screen row 0 is the last entry of the column. */
-        u16 *out = column + TOP_HEIGHT - 1;
+        u16 *out = fb + (VIEW_LEFT + sx) * TOP_HEIGHT + TOP_HEIGHT - 1 - VIEW_TOP;
         const uint16_t *source = pixels + sx;
 
-        for (u32 sy = 0; sy < CTR_GBA_HEIGHT; sy += 2)
+        for (u32 sy = 0; sy < CTR_GBA_HEIGHT; sy++)
         {
-            u16 a = sColor565[source[0] & 0x7FFF];
-            u16 b = sColor565[source[CTR_GBA_WIDTH] & 0x7FFF];
-
-            out[0] = a;
-            out[-1] = a;
-            out[-2] = b;
-            out -= 3;
-            source += CTR_GBA_WIDTH * 2;
+            *out-- = sColor565[*source & 0x7FFF];
+            source += CTR_GBA_WIDTH;
         }
-        if (!(sx & 1))
-            memcpy(column + TOP_HEIGHT, column, TOP_HEIGHT * sizeof(u16));
     }
 }
 
@@ -120,6 +108,8 @@ void CtrPlatform_Log(const char *message)
     printf("%s\n", message);
 }
 
+static void OnVBlank(void *unused);
+
 bool CtrPlatform_Init(void)
 {
     Result rc;
@@ -131,7 +121,8 @@ bool CtrPlatform_Init(void)
     gfxInitDefault();
     InitTopScreen();
     consoleInit(GFX_BOTTOM, NULL);
-    printf("FireRed 3DS (milestone 5)\n\n");
+    printf("FireRed 3DS\n\n");
+    gspSetEventCallback(GSPGPU_EVENT_VBlank0, OnVBlank, NULL, false);
 
     rc = romfsInit();
     sRomfs = R_SUCCEEDED(rc);
@@ -150,15 +141,63 @@ bool CtrPlatform_BeginFrame(void)
     return true;
 }
 
-void CtrPlatform_EndFrame(void)
+/* Pacing. The console's VBlanks are counted as they happen; each game step is
+ * owed to one of them. */
+#define MAX_SKIPPED 3   /* in a row: at least 15 pictures a second */
+#define MAX_BEHIND  6   /* further than this, the lost time is let go */
+
+static volatile u32 sVBlanks;
+static const u32 *sMainStack;
+static u32 sStepsDone;
+static u32 sSkipped;
+
+static void OnVBlank(void *unused)
 {
-    /* Row 20 of the console: a live count shows the game loop is running. */
-    if (sFrames % 30 == 0)
-        printf("\x1b[20;0Hframe %lu  \n", (unsigned long)sFrames);
-    sFrames++;
-    gfxFlushBuffers();
-    gfxSwapBuffers();
-    gspWaitForVBlank();
+    (void)unused;
+    sVBlanks++;
+    /* Five seconds without a game step: a test run writes down where. */
+    if (sVBlanks - sStepsDone == 300)
+        Test_LogStack(sMainStack - 0x1000, sMainStack);
+}
+
+bool CtrPlatform_ShouldDraw(void)
+{
+    if ((s32)(sVBlanks - sStepsDone) > 0 && sSkipped < MAX_SKIPPED)
+    {
+        sSkipped++;
+        return false;
+    }
+    sSkipped = 0;
+    return true;
+}
+
+/* Says once where each new kind of skipped access was (3ds_fault.c): the address
+ * is for addr2line with the .elf. */
+static void ReportFaults(void)
+{
+    static u32 reported, lastPc;
+    u32 pc, count = Fault_Count(&pc);
+
+    if (count != reported && pc != lastPc)
+        printf("null access at %08lx\n", (unsigned long)pc);
+    if (count != reported)
+        lastPc = pc;
+    reported = count;
+}
+
+void CtrPlatform_EndFrame(bool drawn)
+{
+    if (drawn)
+    {
+        gfxFlushBuffers();
+        gfxSwapBuffers();
+    }
+    ReportFaults();
+    sStepsDone++;
+    while ((s32)(sVBlanks - sStepsDone) < 0)
+        gspWaitForVBlank();
+    if ((s32)(sVBlanks - sStepsDone) > MAX_BEHIND)
+        sStepsDone = sVBlanks;
 }
 
 uint16_t CtrPlatform_GbaKeys(void)
@@ -180,6 +219,7 @@ uint16_t CtrPlatform_GbaKeys(void)
 
 void CtrPlatform_Shutdown(void)
 {
+    gspSetEventCallback(GSPGPU_EVENT_VBlank0, NULL, NULL, false);
     CtrAudio_Shutdown();
     if (sRomfs)
         romfsExit();
@@ -204,6 +244,8 @@ void CtrPlatform_Fatal(const char *message)
 
 int main(void)
 {
+    sMainStack = __builtin_frame_address(0);
+    Fault_Init();
     if (!CtrPlatform_Init())
         CtrPlatform_Fatal("RomFS could not be mounted");
     if (!CtrPlatform_BeginFrame())

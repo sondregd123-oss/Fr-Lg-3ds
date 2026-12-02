@@ -5,16 +5,13 @@
  * A bridge unit: built with the game's flags and headers, it reaches libctru
  * only through include/3ds_platform.h.
  *
- * Milestone 1 scope: the game links and its loop runs. Saves stay in RAM
- * (FLASH_BASE) and audio frames are dropped; writing the save to SD and
- * queueing audio to NDSP come with later milestones.
- *
  * The frame model, the emulated interrupt registers and the flash verify
  * functions follow Emerald 3DS's 3ds_port/src/3ds_game_bridge.c,
  * 3ds_game_full.c and 3ds_compat.c (Zallax and contributors,
  * https://github.com/ZallaxDev/emerald-3ds, CC BY-NC-SA 4.0).
  */
 
+#include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,15 +21,32 @@
 #include "malloc.h"
 #include "title_screen.h"
 #include "berry_fix_program.h"
+#include "cgb_audio.h"
 #include "gba/flash_internal.h"
 #include "platform.h"
+#include "platform/dma.h"
 #include "port_platform.h"
 #include "port_log.h"
 #include "3ds_platform.h"
+#include "3ds_ppu.h"
+#include "3ds_test.h"
+
+/* The game's malloc.h renames these to its own heap, which AgbMain sets up. */
+#undef malloc
+#undef calloc
+#undef free
+
+/* The GBA's struct sizes (-mstructure-size-boundary in the Makefile): without
+ * them the save file is another format and some animations read wrongly. */
+STATIC_ASSERT(sizeof(struct SaveBlock1) == 0x3D68, GbaSaveBlock1Size);
+STATIC_ASSERT(sizeof(struct SaveBlock2) == 0xF24, GbaSaveBlock2Size);
+STATIC_ASSERT(sizeof(union AffineAnimCmd) == 8, GbaAffineAnimCmdSize);
 
 /* 3ds_script_loader.c */
 bool CtrScripts_Init(void);
 bool CtrSongs_Init(void);
+/* 3ds_save.c */
+bool Save_Flush(void);
 
 /* ── Emulated interrupt registers (include/global.h redirects REG_IME etc.) ─ */
 volatile unsigned short gPortEmuIME;
@@ -55,12 +69,32 @@ s32 Div(s32 num, s32 denom)
     return denom != 0 ? num / denom : 0;
 }
 
+/* What the compiler's division helpers return for a division by zero. The GBA
+ * game's helpers give 0, and the game relies on it (the odds of a Master Ball);
+ * the default here is the largest number. */
+int __aeabi_idiv0(int value)
+{
+    (void)value;
+    return 0;
+}
+
+long long __aeabi_ldiv0(long long value)
+{
+    (void)value;
+    return 0;
+}
+
 /* The BIOS reset of the emulated hardware. The registers come back as at
  * power-on, which is not all zero: the affine backgrounds' scale (BG2PA/PD,
  * BG3PA/PD) is 1.0. FireRed's Oak speech draws Oak on an affine BG2 before it
  * ever sets those, so with zeroes he is invisible. EWRAM and IWRAM are the
  * game's C variables here and are left alone; the serial and sound registers
- * are cleared with the rest. */
+ * are cleared with the rest.
+ *
+ * The BIOS always leaves the display in forced blank, and the sound needs
+ * that: only then does SetGpuReg write DISPSTAT at once when AgbMain turns on
+ * the line 150 interrupt. Otherwise the write waits for V-blank, and the next
+ * change to DISPSTAT replaces it: the game never hands over any sound. */
 void RegisterRamReset(u32 resetFlags)
 {
     if (resetFlags & RESET_PALETTE)
@@ -80,6 +114,7 @@ void RegisterRamReset(u32 resetFlags)
         REG_BG3PA = 0x100;
         REG_BG3PD = 0x100;
     }
+    REG_DISPCNT = DISPCNT_FORCED_BLANK;
 }
 
 /* The GBA debug printer (src/isagbprn.c is not built). */
@@ -161,24 +196,6 @@ const void *Port_ResolveAssetPointer(const void *ptr)
     return ptr;
 }
 
-/* Saves live in FLASH_BASE for now; milestone 6 writes them to SD. */
-void Port_SaveInit(void)
-{
-}
-
-bool Port_SaveIsAvailable(void)
-{
-    return false;
-}
-
-u16 Port_WriteFlash(u32 offset, const void *data, u32 size)
-{
-    if (offset >= sizeof(FLASH_BASE) || size > sizeof(FLASH_BASE) - offset)
-        return 1;
-    memcpy(FLASH_BASE + offset, data, size);
-    return 0;
-}
-
 void Port_SetAudioDebugEx(u16 tag, u16 a, u16 b, u16 c, u16 d)
 {
     (void)tag; (void)a; (void)b; (void)c; (void)d;
@@ -214,84 +231,113 @@ u32 VerifyFlashSector(u16 sectorNum, u8 *src)
 }
 
 /* ── The frame ────────────────────────────────────────────────────────────── */
-/* FireRed's interrupt table (gIntrTableTemplate in src/main.c) puts VBlank
- * fifth: V-count, serial, timer 3, H-blank, V-blank. */
-#define FIRERED_INTR_VBLANK 4
-
-/* The software renderer (src/platform/gba_fast_draw.c, from patch 0002). */
-void DrawFrame(uint16_t *pixels);
+/* FireRed's interrupt table (gIntrTableTemplate in src/main.c): V-count,
+ * serial, timer 3, H-blank, V-blank. */
+enum { FIRERED_INTR_VCOUNT = 0, FIRERED_INTR_HBLANK = 3, FIRERED_INTR_VBLANK = 4 };
 
 static u16 sGbaFrame[CTR_GBA_WIDTH * CTR_GBA_HEIGHT];
 
-/* AgbMain's loop ends every frame here. As on the GBA, the picture is drawn
- * line by line with the registers the last VBlank left (DrawFrame also runs
- * the H-blank and V-count interrupts and H-blank DMA for each line), then the
- * game's VBlank handler sets up the next frame; the console then presents the
- * picture and reads input. */
-/* Debug aid: the GBA video registers on the bottom console, twice a second
- * (row 22 on; the frame counter is row 20). */
-static void LogVideoRegisters(void)
+/*
+ * The 160 visible lines. For each, as on the GBA: the V-count interrupt (the
+ * game hands its mixed sound over on line 150), the picture with the registers
+ * as they are on that line, then H-blank DMA and the H-blank interrupt, which
+ * change registers for the next line. A frame that is not drawn still runs
+ * them: the game depends on the interrupts, not on the picture.
+ */
+static void RunVisibleLines(bool draw)
 {
-    static u32 sCount;
+    const struct PpuMemory mem = {
+        VRAM_, (const uint16_t *)PLTT, (const uint16_t *)OAM, (const volatile uint16_t *)REG_BASE
+    };
 
-    if (sCount++ % 30 != 0)
-        return;
-    printf("\x1b[22;0HDISP %04X BLD %04X ALPHA %04X Y %04X   \n"
-           "BG0 %04X BG1 %04X BG2 %04X BG3 %04X  \n"
-           "WIN IN %04X OUT %04X 0H %04X 0V %04X  \n"
-           "BG2 PA %04X PB %04X PC %04X PD %04X  \n"
-           "BG2 X %08lX Y %08lX   \n",
-           REG_DISPCNT, REG_BLDCNT, REG_BLDALPHA, REG_BLDY,
-           REG_BG0CNT, REG_BG1CNT, REG_BG2CNT, REG_BG3CNT,
-           REG_WININ, REG_WINOUT, REG_WIN0H, REG_WIN0V,
-           REG_BG2PA, REG_BG2PB, REG_BG2PC, REG_BG2PD,
-           (unsigned long)REG_BG2X, (unsigned long)REG_BG2Y);
+    if (draw)
+        Ppu_BeginFrame(&mem);
+    for (int line = 0; line < CTR_GBA_HEIGHT; line++)
+    {
+        REG_VCOUNT = line;
+        if ((REG_DISPSTAT >> 8) == line)
+        {
+            REG_DISPSTAT |= DISPSTAT_VCOUNT;
+            if (REG_DISPSTAT & DISPSTAT_VCOUNT_INTR)
+                gIntrTable[FIRERED_INTR_VCOUNT]();
+        }
+        if (draw)
+            Ppu_DrawLine(&mem, line, sGbaFrame + line * CTR_GBA_WIDTH);
+        REG_DISPSTAT |= DISPSTAT_HBLANK;
+        RunDMAs(DMA_HBLANK);
+        if (REG_DISPSTAT & DISPSTAT_HBLANK_INTR)
+            gIntrTable[FIRERED_INTR_HBLANK]();
+        REG_DISPSTAT &= ~(DISPSTAT_HBLANK | DISPSTAT_VCOUNT);
+    }
 }
 
-/* Debug aid: where each frame's time goes, averaged over 30 frames, on the
- * bottom console (rows 28-29). Stages: the game's own logic since the last
- * frame, the software renderer, the copy to the top screen, the game's VBlank
- * handler (which mixes the sound), and the wait for the console's VBlank. A
- * frame has 16.7 ms; logic + draw + copy + vblank above that halves the rate. */
-enum { STAGE_LOGIC, STAGE_DRAW, STAGE_COPY, STAGE_VBLANK, STAGE_WAIT, STAGE_COUNT };
-static u64 sStageTicks[STAGE_COUNT];
-static u64 sFrameEnd;
-static u64 sReportStart;
-static u32 sReportFrames;
+/* Debug aid: where the time goes, averaged over a second, on the last rows of
+ * the bottom console. Per game step: its logic, the V-blank handler (which
+ * mixes the sound) and the line interrupts; per drawn frame: the picture and
+ * its copy to the top screen. */
+enum { TIME_LOGIC, TIME_VBLANK, TIME_LINES, TIME_PICTURE, TIME_COPY, TIME_COUNT };
+static u64 sTimes[TIME_COUNT];
+static u64 sStepEnd, sReportStart;
+static u32 sSteps, sDrawn;
 
-static void ReportFrameTimes(void)
+static unsigned Tenths(u64 ticks, u32 count)
 {
-    static const char *const names[STAGE_COUNT] = { "logic", "draw", "copy", "vblank", "wait" };
-    u64 now = CtrPlatform_Ticks();
-    float elapsedMs = CtrPlatform_TicksToMs(now - sReportStart);
-    unsigned fps10 = elapsedMs > 0.0f ? (unsigned)(sReportFrames * 10000.0f / elapsedMs) : 0;
+    return count != 0 ? (unsigned)(CtrPlatform_TicksToMs(ticks) * 10.0f / count) : 0;
+}
 
-    printf("\x1b[28;0H%u.%u fps ms:", fps10 / 10, fps10 % 10);
-    for (int i = 0; i < STAGE_COUNT; i++)
-    {
-        unsigned ms10 = (unsigned)(CtrPlatform_TicksToMs(sStageTicks[i]) * 10.0f / sReportFrames);
+static void ReportTimes(u64 now)
+{
+    float seconds = CtrPlatform_TicksToMs(now - sReportStart) / 1000.0f;
+    unsigned logic = Tenths(sTimes[TIME_LOGIC], sSteps), vblank = Tenths(sTimes[TIME_VBLANK], sSteps);
+    unsigned lines = Tenths(sTimes[TIME_LINES], sSteps);
+    unsigned picture = Tenths(sTimes[TIME_PICTURE], sDrawn), copy = Tenths(sTimes[TIME_COPY], sDrawn);
 
-        printf(" %s %u.%u", names[i], ms10 / 10, ms10 % 10);
-        sStageTicks[i] = 0;
-    }
-    printf("   \n");
-    sReportFrames = 0;
+    printf("\x1b[27;0Hgame %u/s  drawn %u/s      \n"
+           "ms: logic %u.%u vblank %u.%u lines %u.%u   \n"
+           "    picture %u.%u copy %u.%u   ",
+           (unsigned)(sSteps / seconds + 0.5f), (unsigned)(sDrawn / seconds + 0.5f),
+           logic / 10, logic % 10, vblank / 10, vblank % 10, lines / 10, lines % 10,
+           picture / 10, picture % 10, copy / 10, copy % 10);
+    Test_Log("game %u/s drawn %u/s; tenths of ms: logic %u vblank %u lines %u picture %u copy %u\n",
+             (unsigned)(sSteps / seconds + 0.5f), (unsigned)(sDrawn / seconds + 0.5f),
+             logic, vblank, lines, picture, copy);
+    memset(sTimes, 0, sizeof(sTimes));
+    sSteps = sDrawn = 0;
     sReportStart = now;
 }
 
+static void QuitIfClosed(void)
+{
+    if (CtrPlatform_BeginFrame() && !Test_WantsToQuit())
+        return;
+    Save_Flush();
+    CtrPlatform_Shutdown();
+    exit(0);
+}
+
+/* AgbMain's loop ends every frame here: the lines are drawn with the registers
+ * the last V-blank left, then the game's V-blank handler sets up the next
+ * frame, and the console presents the picture and reads the buttons. */
 void VBlankIntrWait(void)
 {
-    u64 t0 = CtrPlatform_Ticks(), t1, t2, t3, t4;
+    bool draw = CtrPlatform_ShouldDraw() || Test_NeedsPicture();
+    u64 t0 = CtrPlatform_Ticks(), t1, t2, t3;
 
-    if (sFrameEnd != 0)
-        sStageTicks[STAGE_LOGIC] += t0 - sFrameEnd;
-    LogVideoRegisters();
-    DrawFrame(sGbaFrame);
+    if (sStepEnd != 0)
+        sTimes[TIME_LOGIC] += t0 - sStepEnd;
+    RunVisibleLines(draw);
     t1 = CtrPlatform_Ticks();
-    CtrPlatform_DrawGbaFrame(sGbaFrame);
+    if (draw)
+        CtrPlatform_DrawGbaFrame(sGbaFrame);
     t2 = CtrPlatform_Ticks();
 
-    REG_VCOUNT = DISPLAY_HEIGHT;
+    /* Timer 1 counts the GBA's clock from the intro on, and what it has reached
+     * when the player leaves the title screen seeds the random numbers and the
+     * trainer ID. A test run keeps it at 0, so that each run is the same. */
+    if ((REG_TM1CNT_H & TIMER_ENABLE) && Test_SavePath() == NULL)
+        REG_TM1CNT_L = (u16)(t2 >> 4);
+
+    REG_VCOUNT = CTR_GBA_HEIGHT;
     REG_DISPSTAT |= DISPSTAT_VBLANK;
     REG_IF |= INTR_FLAG_VBLANK;
     if (REG_IME && (REG_IE & INTR_FLAG_VBLANK) && gIntrTable[FIRERED_INTR_VBLANK] != NULL)
@@ -301,41 +347,72 @@ void VBlankIntrWait(void)
     REG_VCOUNT = 0;
     t3 = CtrPlatform_Ticks();
 
-    CtrPlatform_EndFrame();
-    t4 = CtrPlatform_Ticks();
-    sStageTicks[STAGE_DRAW] += t1 - t0;
-    sStageTicks[STAGE_COPY] += t2 - t1;
-    sStageTicks[STAGE_VBLANK] += t3 - t2;
-    sStageTicks[STAGE_WAIT] += t4 - t3;
+    Save_Flush();
+    Test_Step(sGbaFrame, ARRAY_COUNT(sGbaFrame));
+    sTimes[draw ? TIME_PICTURE : TIME_LINES] += t1 - t0;
+    sTimes[TIME_COPY] += t2 - t1;
+    sTimes[TIME_VBLANK] += t3 - t2;
+    sDrawn += draw;
     if (sReportStart == 0)
-        sReportStart = t4;
-    else if (++sReportFrames == 30)
-        ReportFrameTimes();
+        sReportStart = t3;
+    else if (++sSteps == 60)
+        ReportTimes(t3);
 
-    if (!CtrPlatform_BeginFrame())
-    {
-        CtrPlatform_Shutdown();
-        exit(0);
-    }
-    REG_KEYINPUT = CtrPlatform_GbaKeys() ^ KEYS_MASK;
-    sFrameEnd = CtrPlatform_Ticks();
+    CtrPlatform_EndFrame(draw);
+    QuitIfClosed();
+    REG_KEYINPUT = Test_Keys(CtrPlatform_GbaKeys()) ^ KEYS_MASK;
+    sStepEnd = CtrPlatform_Ticks();
 }
 
-/* The GBA soft reset (A+B+START+SELECT) restarts the game; restoring its
- * state comes later, so for now it ends the program. */
+/* ── Start and soft reset ─────────────────────────────────────────────────── */
+
+/* All the game's variables lie between these (game_begin.s, game_end.s). */
+extern u8 __ctr_game_data[], __ctr_game_data_end[];
+extern u8 __ctr_game_bss[], __ctr_game_bss_end[];
+static u8 *sDataAtStart;
+static jmp_buf sAgbMainEntry;
+
+static void ResetHardware(void)
+{
+    REG_KEYINPUT = KEYS_MASK;
+    RegisterRamReset(RESET_ALL);
+    REG_IE = 0;
+    REG_IF = 0;
+    REG_DISPSTAT = 0;
+    REG_IME = 1;
+    INTR_CHECK = 0;
+    /* The GBA's four tone channels, at the mixer's rate. */
+    cgb_audio_init(CTR_AUDIO_RATE);
+}
+
+/*
+ * The game's own reset (A+B+START+SELECT, and after the credits). On the GBA
+ * the BIOS clears the memory and jumps to the start of the cartridge; here the
+ * game's variables go back to their start-up values, and AgbMain is entered
+ * again. The save mirror, the scripts and the songs stay loaded.
+ */
 void SoftReset(u32 resetFlags)
 {
     (void)resetFlags;
-    CtrPlatform_Fatal("soft reset is not supported yet");
+    Save_Flush();
+    /* The game looks at the buttons held, so with them still down it would
+     * reset again at once. */
+    do
+    {
+        Test_Step(sGbaFrame, ARRAY_COUNT(sGbaFrame));
+        CtrPlatform_EndFrame(false);
+        QuitIfClosed();
+    } while (Test_Keys(CtrPlatform_GbaKeys()) != 0);
+    Test_Log("soft reset\n");
+
+    memcpy(__ctr_game_data, sDataAtStart, __ctr_game_data_end - __ctr_game_data);
+    memset(__ctr_game_bss, 0, __ctr_game_bss_end - __ctr_game_bss);
+    longjmp(sAgbMainEntry, 1);
 }
 
 void CtrGame_Init(void)
 {
-    REG_KEYINPUT = KEYS_MASK;
-    RegisterRamReset(RESET_ALL);
-    REG_IME = 1;
-    /* Erased flash reads as 0xFF: the game finds no save and starts new. */
-    memset(FLASH_BASE, 0xFF, sizeof(FLASH_BASE));
+    size_t dataSize = __ctr_game_data_end - __ctr_game_data;
 
     /* gScriptCmdTable and gSongTable point into these regions: without them
      * the game would run zeroes as scripts and songs. */
@@ -343,8 +420,17 @@ void CtrGame_Init(void)
         CtrPlatform_Fatal("script bundle missing (romfs:/scripts)");
     if (!CtrSongs_Init())
         CtrPlatform_Fatal("song bundle missing (romfs:/sound)");
+    Test_Init();
+    Port_SaveInit();
 
-    CtrPlatform_Log("entering AgbMain");
+    sDataAtStart = malloc(dataSize);
+    if (sDataAtStart == NULL)
+        CtrPlatform_Fatal("out of memory");
+    memcpy(sDataAtStart, __ctr_game_data, dataSize);
+
+    /* A soft reset comes back here. */
+    setjmp(sAgbMainEntry);
+    ResetHardware();
     AgbMain();
     CtrPlatform_Fatal("AgbMain returned");
 }
