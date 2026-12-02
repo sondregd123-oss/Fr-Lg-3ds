@@ -8,6 +8,10 @@
  *     120 keys 001        hold these buttons from here on (KEYINPUT bits, hex)
  *     130 keys 0
  *     600 shot title      write the 240x160 picture to title.bin (raw, 15-bit)
+ *     610 touch 40,200    touch the bottom screen here from here on
+ *     614 touch off
+ *     650 menu party      write the 320x240 touch menu to party.bin (RGB565,
+ *                         columns from left to right, each from the bottom up)
  *     900 quit
  *
  * A bridge unit: game headers and the C library, no libctru.
@@ -18,6 +22,8 @@
 #include <string.h>
 
 #include "global.h"
+#include "3ds_bottom.h"
+#include "3ds_platform.h"
 #include "3ds_test.h"
 
 #define TEST_DIR "sdmc:/3ds/pokefirered/test/"
@@ -32,6 +38,8 @@ struct Command
 static struct Command sCommands[2048];
 static u32 sCount, sNext, sStep;
 static u16 sKeys;
+static bool sTouched;
+static int sTouchX, sTouchY;
 static bool sActive, sQuit;
 
 bool Test_Init(void)
@@ -87,6 +95,21 @@ bool Test_NeedsPicture(void)
     return false;
 }
 
+static void WritePicture(const char *name, const u16 *pixels, u32 count)
+{
+    char path[80];
+    FILE *file;
+
+    snprintf(path, sizeof(path), TEST_DIR "%s.bin", name);
+    file = fopen(path, "wb");
+    if (file != NULL)
+    {
+        fwrite(pixels, sizeof(*pixels), count, file);
+        fclose(file);
+    }
+    Test_Log("shot %s\n", name);
+}
+
 void Test_Step(const u16 *pixels, u32 count)
 {
     if (!sActive)
@@ -103,19 +126,11 @@ void Test_Step(const u16 *pixels, u32 count)
             sKeys = keys;
         }
         else if (strcmp(c->verb, "shot") == 0)
-        {
-            char path[80];
-            FILE *file;
-
-            snprintf(path, sizeof(path), TEST_DIR "%s.bin", c->argument);
-            file = fopen(path, "wb");
-            if (file != NULL)
-            {
-                fwrite(pixels, sizeof(*pixels), count, file);
-                fclose(file);
-            }
-            Test_Log("shot %s\n", c->argument);
-        }
+            WritePicture(c->argument, pixels, count);
+        else if (strcmp(c->verb, "menu") == 0)
+            WritePicture(c->argument, Bottom_Canvas(), CTR_BOTTOM_WIDTH * CTR_BOTTOM_HEIGHT);
+        else if (strcmp(c->verb, "touch") == 0)
+            sTouched = sscanf(c->argument, "%d,%d", &sTouchX, &sTouchY) == 2;
         else if (strcmp(c->verb, "quit") == 0)
         {
             Test_Log("quit\n");
@@ -128,6 +143,15 @@ void Test_Step(const u16 *pixels, u32 count)
 u16 Test_Keys(u16 held)
 {
     return sActive ? sKeys : held;
+}
+
+bool Test_Touch(bool down, int *x, int *y)
+{
+    if (!sActive)
+        return down;
+    *x = sTouchX;
+    *y = sTouchY;
+    return sTouched;
 }
 
 bool Test_WantsToQuit(void)

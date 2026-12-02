@@ -27,6 +27,7 @@
 #include "platform/dma.h"
 #include "port_platform.h"
 #include "port_log.h"
+#include "3ds_bottom.h"
 #include "3ds_platform.h"
 #include "3ds_ppu.h"
 #include "3ds_test.h"
@@ -272,10 +273,10 @@ static void RunVisibleLines(bool draw)
 }
 
 /* Debug aid: where the time goes, averaged over a second, on the last rows of
- * the bottom console. Per game step: its logic, the V-blank handler (which
- * mixes the sound) and the line interrupts; per drawn frame: the picture and
- * its copy to the top screen. */
-enum { TIME_LOGIC, TIME_VBLANK, TIME_LINES, TIME_PICTURE, TIME_COPY, TIME_COUNT };
+ * the log (LOG on the touch menu). Per game step: its logic, the V-blank
+ * handler (which mixes the sound), the line interrupts and the touch menu; per
+ * drawn frame: the picture and its copy to the top screen. */
+enum { TIME_LOGIC, TIME_VBLANK, TIME_LINES, TIME_MENU, TIME_PICTURE, TIME_COPY, TIME_COUNT };
 static u64 sTimes[TIME_COUNT];
 static u64 sStepEnd, sReportStart;
 static u32 sSteps, sDrawn;
@@ -289,18 +290,18 @@ static void ReportTimes(u64 now)
 {
     float seconds = CtrPlatform_TicksToMs(now - sReportStart) / 1000.0f;
     unsigned logic = Tenths(sTimes[TIME_LOGIC], sSteps), vblank = Tenths(sTimes[TIME_VBLANK], sSteps);
-    unsigned lines = Tenths(sTimes[TIME_LINES], sSteps);
+    unsigned lines = Tenths(sTimes[TIME_LINES], sSteps), menu = Tenths(sTimes[TIME_MENU], sSteps);
     unsigned picture = Tenths(sTimes[TIME_PICTURE], sDrawn), copy = Tenths(sTimes[TIME_COPY], sDrawn);
 
     printf("\x1b[27;0Hgame %u/s  drawn %u/s      \n"
            "ms: logic %u.%u vblank %u.%u lines %u.%u   \n"
-           "    picture %u.%u copy %u.%u   ",
+           "    picture %u.%u copy %u.%u menu %u.%u  ",
            (unsigned)(sSteps / seconds + 0.5f), (unsigned)(sDrawn / seconds + 0.5f),
            logic / 10, logic % 10, vblank / 10, vblank % 10, lines / 10, lines % 10,
-           picture / 10, picture % 10, copy / 10, copy % 10);
-    Test_Log("game %u/s drawn %u/s; tenths of ms: logic %u vblank %u lines %u picture %u copy %u\n",
+           picture / 10, picture % 10, copy / 10, copy % 10, menu / 10, menu % 10);
+    Test_Log("game %u/s drawn %u/s; tenths of ms: logic %u vblank %u lines %u picture %u copy %u menu %u\n",
              (unsigned)(sSteps / seconds + 0.5f), (unsigned)(sDrawn / seconds + 0.5f),
-             logic, vblank, lines, picture, copy);
+             logic, vblank, lines, picture, copy, menu);
     memset(sTimes, 0, sizeof(sTimes));
     sSteps = sDrawn = 0;
     sReportStart = now;
@@ -321,13 +322,16 @@ static void QuitIfClosed(void)
 void VBlankIntrWait(void)
 {
     bool draw = CtrPlatform_ShouldDraw() || Test_NeedsPicture();
+    bool held = Bottom_HoldsTop();
     u64 t0 = CtrPlatform_Ticks(), t1, t2, t3;
 
     if (sStepEnd != 0)
         sTimes[TIME_LOGIC] += t0 - sStepEnd;
     RunVisibleLines(draw);
     t1 = CtrPlatform_Ticks();
-    if (draw)
+    if (draw && Bottom_WantsPicture())
+        Bottom_TakePicture(sGbaFrame);
+    if (draw && !held)
         CtrPlatform_DrawGbaFrame(sGbaFrame);
     t2 = CtrPlatform_Ticks();
 
@@ -347,6 +351,8 @@ void VBlankIntrWait(void)
     REG_VCOUNT = 0;
     t3 = CtrPlatform_Ticks();
 
+    Bottom_Step();
+    sTimes[TIME_MENU] += CtrPlatform_Ticks() - t3;
     Save_Flush();
     Test_Step(sGbaFrame, ARRAY_COUNT(sGbaFrame));
     sTimes[draw ? TIME_PICTURE : TIME_LINES] += t1 - t0;
@@ -358,9 +364,9 @@ void VBlankIntrWait(void)
     else if (++sSteps == 60)
         ReportTimes(t3);
 
-    CtrPlatform_EndFrame(draw);
+    CtrPlatform_EndFrame(draw && !held);
     QuitIfClosed();
-    REG_KEYINPUT = Test_Keys(CtrPlatform_GbaKeys()) ^ KEYS_MASK;
+    REG_KEYINPUT = Bottom_Keys(Test_Keys(CtrPlatform_GbaKeys())) ^ KEYS_MASK;
     sStepEnd = CtrPlatform_Ticks();
 }
 
@@ -404,6 +410,7 @@ void SoftReset(u32 resetFlags)
         QuitIfClosed();
     } while (Test_Keys(CtrPlatform_GbaKeys()) != 0);
     Test_Log("soft reset\n");
+    Bottom_Reset();
 
     memcpy(__ctr_game_data, sDataAtStart, __ctr_game_data_end - __ctr_game_data);
     memset(__ctr_game_bss, 0, __ctr_game_bss_end - __ctr_game_bss);

@@ -1,0 +1,304 @@
+FireRed 3DS change to pret/pokefirered ce6406d8c2eaf46d543c8a2606de0c3cb1951982:
+the bottom screen's touch menu.
+
+Where the game takes up what was tapped (3ds_port/compat/port_touch.h). A tap
+opens the START menu and chooses the entry there, so the game's own rules and
+dialogs apply. Everything is behind PORTABLE, so the GBA build is unchanged.
+
+- field_control_avatar.c: a tap stands in for START.
+- start_menu.c: the tapped entry is chosen, or the menu closed again.
+- party_menu.c: the cursor starts on the tapped Pokemon.
+- field_fadetransition.c: coming back from a screen that a tap opened leads to
+  the field and not to a START menu that was never there.
+- region_map.c, party_menu.c, trainer_card.c: their static graphics, and where
+  the player is on the region map, for the menu to show.
+
+diff --git a/src/field_control_avatar.c b/src/field_control_avatar.c
+index b1b6465..db3b093 100644
+--- a/src/field_control_avatar.c
++++ b/src/field_control_avatar.c
+@@ -30,6 +30,9 @@
+ #include "constants/event_objects.h"
+ #include "constants/maps.h"
+ #include "constants/metatile_behaviors.h"
++#ifdef PORTABLE
++#include "port_touch.h"
++#endif
+ 
+ #define SIGNPOST_POKECENTER 0
+ #define SIGNPOST_POKEMART 1
+@@ -105,7 +108,12 @@ void FieldGetPlayerInput(struct FieldInput *input, u16 newKeys, u16 heldKeys)
+     {
+         if (GetPlayerSpeed() != PLAYER_SPEED_FASTEST)
+         {
++#ifdef PORTABLE
++            // A tap on the bottom screen's touch menu stands in for START.
++            if (!(gPlayerAvatar.flags & PLAYER_AVATAR_FLAG_FORCED) && Port_StartMenuWanted((newKeys & START_BUTTON) != 0))
++#else
+             if ((newKeys & START_BUTTON) && !(gPlayerAvatar.flags & PLAYER_AVATAR_FLAG_FORCED))
++#endif
+                 input->pressedStartButton = TRUE;
+             if (!QL_IS_PLAYBACK_STATE)
+             {
+diff --git a/src/field_fadetransition.c b/src/field_fadetransition.c
+index f392a06..801287a 100644
+--- a/src/field_fadetransition.c
++++ b/src/field_fadetransition.c
+@@ -24,6 +24,9 @@
+ #include "constants/event_object_movement.h"
+ #include "constants/event_objects.h"
+ #include "constants/field_weather.h"
++#ifdef PORTABLE
++#include "port_touch.h"
++#endif
+ 
+ static void ExitWarpFadeInScreen(u8 playerNotMoving);
+ static void Task_ExitDoor(u8 taskId);
+@@ -495,8 +498,23 @@ void FadeTransition_FadeInOnReturnToStartMenu(void)
+     LockPlayerFieldControls();
+ }
+ 
++#ifdef PORTABLE
++static void Task_SafariZoneRanOutOfBalls(u8 taskId);
++#endif
++
+ bool8 FieldCB_ReturnToFieldOpenStartMenu(void)
+ {
++#ifdef PORTABLE
++    // Opened from the bottom screen: there was no menu to come back to. The
++    // task waits for the fade and gives the player back control.
++    if (Port_StartMenuWasTouched())
++    {
++        LockPlayerFieldControls();
++        FadeInFromBlack();
++        CreateTask(Task_SafariZoneRanOutOfBalls, 10);
++        return TRUE;
++    }
++#endif
+     SetUpReturnToStartMenu();
+     return FALSE;
+ }
+diff --git a/src/party_menu.c b/src/party_menu.c
+index 7f3a881..ff43f54 100644
+--- a/src/party_menu.c
++++ b/src/party_menu.c
+@@ -68,6 +68,9 @@
+ #include "constants/quest_log.h"
+ #include "constants/songs.h"
+ #include "constants/sound.h"
++#ifdef PORTABLE
++#include "port_touch.h"
++#endif
+ 
+ #define PARTY_PAL_SELECTED     (1 << 0)
+ #define PARTY_PAL_FAINTED      (1 << 1)
+@@ -5427,7 +5430,13 @@ static void TryTutorSelectedMon(u8 taskId)
+ 
+ void CB2_PartyMenuFromStartMenu(void)
+ {
++#ifdef PORTABLE
++    // The cursor starts on the Pokemon that was tapped on the bottom screen.
++    gPartyMenu.slotId = Port_TappedMon();
++    InitPartyMenu(PARTY_MENU_TYPE_FIELD, PARTY_LAYOUT_SINGLE, PARTY_ACTION_CHOOSE_MON, TRUE, PARTY_MSG_CHOOSE_MON, Task_HandleChooseMonInput, CB2_ReturnToFieldWithOpenMenu);
++#else
+     InitPartyMenu(PARTY_MENU_TYPE_FIELD, PARTY_LAYOUT_SINGLE, PARTY_ACTION_CHOOSE_MON, FALSE, PARTY_MSG_CHOOSE_MON, Task_HandleChooseMonInput, CB2_ReturnToFieldWithOpenMenu);
++#endif
+ }
+ 
+ // Giving an item by selecting Give from the bag menu
+@@ -6340,3 +6349,16 @@ static void Task_PartyMenuWaitForFade(u8 taskId)
+         ScriptContext_Enable();
+     }
+ }
++
++#ifdef PORTABLE
++// For the bottom screen's touch menu
++const void *Port_HoldIcons(void)
++{
++    return sHeldItemGfx;
++}
++
++const u16 *Port_HoldIconPalette(void)
++{
++    return sHeldItemPalette;
++}
++#endif
+diff --git a/src/region_map.c b/src/region_map.c
+index efb097e..515553b 100644
+--- a/src/region_map.c
++++ b/src/region_map.c
+@@ -16,6 +16,9 @@
+ #include "constants/region_map_sections.h"
+ #include "constants/heal_locations.h"
+ #include "constants/maps.h"
++#ifdef PORTABLE
++#include "port_touch.h"
++#endif
+ 
+ #define MAP_WIDTH 22
+ #define MAP_HEIGHT 15
+@@ -4054,3 +4057,98 @@ static void SetFlyWarpDestination(u16 mapsec)
+     }
+     ReturnToFieldFromFlyMapSelect();
+ }
++
++#ifdef PORTABLE
++// For the bottom screen's touch menu
++const void *Port_MapGraphic(int what)
++{
++    static const void *const graphics[] = {
++        sRegionMap_Gfx, sRegionMap_Pal,
++        sPlayerIcon_Red, sPlayerIcon_RedPal,
++        sPlayerIcon_Leaf, sPlayerIcon_LeafPal,
++        sMapCursor_Gfx, sMapCursor_Pal,
++        sKanto_Tilemap, sSevii123_Tilemap, sSevii45_Tilemap, sSevii67_Tilemap
++    };
++
++    return what >= 0 && what < (int)ARRAY_COUNT(graphics) ? graphics[what] : NULL;
++}
++
++static bool8 IsOnRegionMap(u8 mapsec)
++{
++    return mapsec >= KANTO_MAPSEC_START && mapsec < MAPSEC_NONE;
++}
++
++static bool8 IsWarpOnRegionMap(const struct WarpData *warp)
++{
++    return warp->mapGroup >= 0 && warp->mapNum >= 0
++        && IsOnRegionMap(Overworld_GetMapHeaderByGroupAndId(warp->mapGroup, warp->mapNum)->regionMapSectionId);
++}
++
++// The town map's own calculation, without the town map being open. First what
++// that takes for granted: that the place it starts from is on the map.
++bool8 Port_GetMapPosition(u8 *region, u8 *x, u8 *y)
++{
++    static struct RegionMap regionMap;
++    struct RegionMap *savedRegionMap = sRegionMap;
++    struct MapCursor cursor, *savedCursor = sMapCursor;
++    bool8 known;
++    int i, j;
++
++    switch (gMapHeader.mapType)
++    {
++    case MAP_TYPE_UNDERGROUND:
++    case MAP_TYPE_UNKNOWN:
++        known = IsWarpOnRegionMap(&gSaveBlock1Ptr->escapeWarp);
++        break;
++    case MAP_TYPE_SECRET_BASE:
++        known = IsWarpOnRegionMap(&gSaveBlock1Ptr->dynamicWarp);
++        break;
++    case MAP_TYPE_INDOOR:
++        if (gMapHeader.regionMapSectionId == MAPSEC_SPECIAL_AREA)
++            known = IsWarpOnRegionMap(&gSaveBlock1Ptr->dynamicWarp);
++        else
++            known = IsOnRegionMap(gMapHeader.regionMapSectionId);
++        break;
++    default:
++        known = IsOnRegionMap(gMapHeader.regionMapSectionId);
++        break;
++    }
++    if (!known)
++        return FALSE;
++
++    regionMap.selectedRegion = REGIONMAP_KANTO;
++    for (i = 0; i < REGIONMAP_COUNT - 1; i++)
++    {
++        for (j = 0; j < (int)ARRAY_COUNT(sSeviiMapsecs[0]) && sSeviiMapsecs[i][j] != MAPSEC_NONE; j++)
++        {
++            if (gMapHeader.regionMapSectionId == sSeviiMapsecs[i][j])
++                regionMap.selectedRegion = i + 1;
++        }
++    }
++    memset(&cursor, 0, sizeof(cursor));
++    sRegionMap = &regionMap;
++    sMapCursor = &cursor;
++    GetPlayerPositionOnRegionMap_HandleOverrides();
++    sRegionMap = savedRegionMap;
++    sMapCursor = savedCursor;
++
++    if (cursor.x < 0 || cursor.x >= MAP_WIDTH || cursor.y < 0 || cursor.y >= MAP_HEIGHT)
++        return FALSE;
++    *region = regionMap.selectedRegion;
++    *x = cursor.x;
++    *y = cursor.y;
++    return TRUE;
++}
++
++int Port_GetMapSectionAt(u8 region, int x, int y)
++{
++    u8 mapsec;
++
++    if (region >= REGIONMAP_COUNT || x < 0 || x >= MAP_WIDTH || y < 0 || y >= MAP_HEIGHT)
++        return MAPSEC_NONE;
++    mapsec = GetSelectedMapSection(region, LAYER_DUNGEON, y, x);
++    if (mapsec == MAPSEC_NONE)
++        mapsec = GetSelectedMapSection(region, LAYER_MAP, y, x);
++    return mapsec;
++}
++#endif
+diff --git a/src/start_menu.c b/src/start_menu.c
+index 88cc377..7d55f87 100644
+--- a/src/start_menu.c
++++ b/src/start_menu.c
+@@ -37,6 +37,9 @@
+ #include "constants/songs.h"
+ #include "constants/field_weather.h"
+ #include "sloopsvc.h"
++#ifdef PORTABLE
++#include "port_touch.h"
++#endif
+ 
+ enum StartMenuOption
+ {
+@@ -407,6 +410,20 @@ void ShowStartMenu(void)
+ 
+ static bool8 StartCB_HandleInput(void)
+ {
++#ifdef PORTABLE
++    // What was tapped on the bottom screen is chosen as with the buttons.
++    s32 touched = Port_StartMenuTouched(sStartMenuOrder, sNumStartMenuItems);
++
++    if (touched >= 0)
++    {
++        sStartMenuCursorPos = Menu_MoveCursor(touched - sStartMenuCursorPos);
++        gMain.newKeys = A_BUTTON;
++    }
++    else if (touched == PORT_START_MENU_CLOSE)
++    {
++        gMain.newKeys = B_BUTTON;
++    }
++#endif
+     if (JOY_NEW(DPAD_UP))
+     {
+         PlaySE(SE_SELECT);
+diff --git a/src/trainer_card.c b/src/trainer_card.c
+index 3669208..e13501a 100644
+--- a/src/trainer_card.c
++++ b/src/trainer_card.c
+@@ -19,6 +19,9 @@
+ #include "constants/songs.h"
+ #include "constants/game_stat.h"
+ #include "constants/trainers.h"
++#ifdef PORTABLE
++#include "port_touch.h"
++#endif
+ 
+ // Trainer Card Strings
+ enum
+@@ -1963,3 +1966,16 @@ static void Unref_InitTrainerCardLink2(void (*callback)(void))
+     ShowTrainerCardInLink(CARD_TYPE_FRLG, callback);
+     SetMainCallback2(CB2_InitTrainerCard);
+ }
++
++#ifdef PORTABLE
++// For the bottom screen's touch menu
++const void *Port_BadgeTiles(void)
++{
++    return sKantoTrainerCardBadges_Gfx;
++}
++
++const u16 *Port_BadgePalette(void)
++{
++    return sKantoTrainerCardBadges_Pal;
++}
++#endif

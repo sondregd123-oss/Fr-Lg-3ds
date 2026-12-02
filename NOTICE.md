@@ -22,8 +22,10 @@ from Emerald 3DS. Each keeps its own terms; `LICENSE-PORT.md`
   translation units, the PORT_BRIDGE boundary, the bootstrap and patch
   layout) and the code of the files that say so in their header are adapted
   from it. Changes: retargeted from pokeemerald to pokefirered; features this
-  port does not use (languages, voxel overworld, touch interface, data pack)
-  removed.
+  port does not use (languages, voxel overworld, data pack) removed. The
+  bottom screen's design, its icons (`3ds_port/src/3ds_bottom_art.h`) and its
+  backdrop (`3ds_port/src/3ds_bottom_backdrop.bin`, written by its
+  `scripts/gen_menu_art.py`) are Emerald 3DS's too.
 
 ## Libraries used by the build
 

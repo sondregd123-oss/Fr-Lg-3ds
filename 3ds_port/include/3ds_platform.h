@@ -41,6 +41,17 @@ void CtrPlatform_EndFrame(bool drawn);
 /* Held buttons in the GBA's KEYINPUT bit order (1 = pressed): A, B, SELECT,
  * START, RIGHT, LEFT, UP, DOWN, R, L. The Circle Pad doubles the D-pad. */
 uint16_t CtrPlatform_GbaKeys(void);
+/* Whether the touch screen is touched, and where. */
+#define CTR_BOTTOM_WIDTH  320
+#define CTR_BOTTOM_HEIGHT 240
+bool CtrPlatform_Touch(int *x, int *y);
+/* Puts a picture on the bottom screen: RGB565 in the framebuffer's layout,
+ * columns from left to right, each from the bottom up. NULL shows the log as
+ * it is now, which is also what is there until the first call. Only the
+ * columns from `left` on are copied, `width` of them. */
+void CtrPlatform_ShowBottom(const uint16_t *canvas, int left, int width);
+/* The console's clock: minutes since midnight. */
+int CtrPlatform_MinuteOfDay(void);
 void CtrPlatform_Shutdown(void);
 
 /* Sound (3ds_audio.c). Init returns false, and the game runs silent, when NDSP

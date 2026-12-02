@@ -3,8 +3,9 @@
  *
  * The top screen shows the GBA picture at its own size, 240x160, centred with
  * a black border and written straight into the framebuffer. The bottom
- * screen is a text console for the log and a frame counter. Frames are paced
- * by the console's VBlank, and the buttons are read for the game.
+ * screen shows the touch menu (3ds_bottom.c), or the text console with the log
+ * and a frame counter. Frames are paced by the console's VBlank, and the
+ * buttons and the touch screen are read for the game.
  *
  * Structure after Emerald 3DS's 3ds_port/src/main_3ds.c and 3ds_platform.c
  * (Zallax and contributors, https://github.com/ZallaxDev/emerald-3ds,
@@ -17,6 +18,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "3ds_fault.h"
 #include "3ds_platform.h"
@@ -84,6 +86,45 @@ void CtrPlatform_DrawGbaFrame(const uint16_t *pixels)
     }
 }
 
+/* ── Bottom screen ────────────────────────────────────────────────────────── */
+/* The console writes here and not on the screen, so that the log is kept while
+ * the touch menu is shown. */
+static u16 sLogPicture[CTR_BOTTOM_WIDTH * CTR_BOTTOM_HEIGHT];
+
+static void InitBottomScreen(void)
+{
+    consoleInit(GFX_BOTTOM, NULL)->frameBuffer = sLogPicture;
+}
+
+void CtrPlatform_ShowBottom(const uint16_t *canvas, int left, int width)
+{
+    u16 rows, columns;
+    u16 *fb = (u16 *)gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, &rows, &columns);
+    size_t start = left * CTR_BOTTOM_HEIGHT, size = width * CTR_BOTTOM_HEIGHT * sizeof(u16);
+
+    if (fb == NULL || rows != CTR_BOTTOM_HEIGHT || columns != CTR_BOTTOM_WIDTH)
+        return;
+    memcpy(fb + start, (canvas != NULL ? canvas : sLogPicture) + start, size);
+    GSPGPU_FlushDataCache(fb + start, size);
+}
+
+int CtrPlatform_MinuteOfDay(void)
+{
+    return (int)(time(NULL) / 60 % (24 * 60));
+}
+
+bool CtrPlatform_Touch(int *x, int *y)
+{
+    touchPosition at;
+
+    if (!(hidKeysHeld() & KEY_TOUCH))
+        return false;
+    hidTouchRead(&at);
+    *x = at.px;
+    *y = at.py;
+    return true;
+}
+
 void Port_Log_Printf(const char *fmt, ...)
 {
     va_list args;
@@ -120,7 +161,7 @@ bool CtrPlatform_Init(void)
     osSetSpeedupEnable(true);
     gfxInitDefault();
     InitTopScreen();
-    consoleInit(GFX_BOTTOM, NULL);
+    InitBottomScreen();
     printf("FireRed 3DS\n\n");
     gspSetEventCallback(GSPGPU_EVENT_VBlank0, OnVBlank, NULL, false);
 
@@ -130,6 +171,7 @@ bool CtrPlatform_Init(void)
         printf("romfsInit failed: %08lX\n", (unsigned long)rc);
     /* Without NDSP the game still runs, silent. */
     CtrAudio_Init();
+    CtrPlatform_ShowBottom(NULL, 0, CTR_BOTTOM_WIDTH);
     return sRomfs;
 }
 
@@ -206,7 +248,7 @@ uint16_t CtrPlatform_GbaKeys(void)
     static const struct { u32 ctr; uint16_t gba; } map[] = {
         { KEY_A, 1 << 0 }, { KEY_B, 1 << 1 }, { KEY_SELECT, 1 << 2 }, { KEY_START, 1 << 3 },
         { KEY_RIGHT, 1 << 4 }, { KEY_LEFT, 1 << 5 }, { KEY_UP, 1 << 6 }, { KEY_DOWN, 1 << 7 },
-        { KEY_R, 1 << 8 }, { KEY_L, 1 << 9 },
+        { KEY_R, 1 << 8 }, { KEY_L, 1 << 9 }, { KEY_Y, 1 << 2 },
     };
     u32 held = hidKeysHeld();
     uint16_t keys = 0;
@@ -229,6 +271,7 @@ void CtrPlatform_Shutdown(void)
 void CtrPlatform_Fatal(const char *message)
 {
     printf("\n\x1b[31mFATAL:\x1b[0m %s\n\nPress START to exit.\n", message);
+    CtrPlatform_ShowBottom(NULL, 0, CTR_BOTTOM_WIDTH);
     while (aptMainLoop())
     {
         hidScanInput();

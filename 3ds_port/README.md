@@ -16,11 +16,14 @@ joined by the plain C calls in `include/3ds_platform.h`.
 | `compat/port_platform.h` | the bridge API game units call |
 | `compat/port_audio_protocol.h` | how m4a.c describes song commands to the backend |
 | `compat/port_log.h` | `PORT_LOG` for game units |
+| `compat/port_touch.h` | where the game takes up what was tapped on the bottom screen |
 | `src/main_3ds.c` | native: entry point, console, RomFS, the top screen, frame pacing, buttons |
 | `src/3ds_fault.c`, `include/3ds_fault.h` | native: lets a null access do nothing, as on the GBA (see below) |
 | `src/3ds_audio.c` | native: the mixer's frames to NDSP |
 | `src/3ds_game_bridge.c` | bridge: the emulated GBA's registers and BIOS gaps, the frame boundary (`VBlankIntrWait`), soft reset, entry into `AgbMain` |
 | `src/3ds_ppu.c`, `include/3ds_ppu.h` | the GBA picture, line by line, in software |
+| `src/3ds_bottom.c`, `include/3ds_bottom.h` | bridge: the touch menu on the bottom screen (see below) |
+| `src/3ds_bottom_plate.inc`, `src/3ds_bottom_art.h`, `src/3ds_bottom_backdrop.bin` | its buttons, icons and backdrop, from Emerald 3DS |
 | `src/3ds_save.c` | bridge: the cartridge's flash as a file on the SD card |
 | `src/3ds_script_loader.c` | bridge: fills the script and song regions from RomFS at start-up |
 | `src/3ds_test.c` | bridge: scripted test runs (see below) |
@@ -59,6 +62,20 @@ crash. The places found are guarded under `PORTABLE` in
 `src/3ds_fault.c` catches the data abort, gives 0 to a load, drops a store and
 goes on; the bottom screen says where it was, for `addr2line` on the `.elf`.
 
+## The bottom screen
+
+The map, the party, the bag, the trainer card, saving and the options, by touch,
+in the layout of Emerald 3DS 0.5. The pages read the game's variables; a tap that
+does something becomes a request that the game takes up where it handles START
+(`patches/pokefirered/0006-touch-menu.patch`). A screen of the game's opened this
+way is shown on the bottom screen while the top screen keeps the world, and the
+console's buttons work it. START itself opens the game's own menu on the top
+screen, as always. The shoe at the top right is running without holding B, Y is
+the registered item, and OPTION > SYSTEM shows the log and the timings.
+
+`src/3ds_bottom_backdrop.bin` is RGB565, column by column, each from the bottom
+row up: what Emerald 3DS's `scripts/gen_menu_art.py` writes, without its header.
+
 ## Saving
 
 `sdmc:/3ds/pokefirered/pokefirered.sav` is the cartridge's 128 KiB flash, the
@@ -88,6 +105,5 @@ applies at start-up. Bundled: the six script files, Mystery Event's script data
 The game runs from the intro through a new game: it has the GBA's picture,
 buttons, saving and loading, and soft reset (A+B+START+SELECT). Sound is sent to
 NDSP, which needs the console's DSP firmware (`sdmc:/3ds/dspfirm.cdc`, dumped
-with the DSP1 homebrew); without it the game is silent. The bottom screen is a
-console with the log and timings. Not there: the link cable and the wireless
-adapter, and anything on the bottom screen.
+with the DSP1 homebrew); without it the game is silent. Not there: the link
+cable and the wireless adapter, and battles by touch.

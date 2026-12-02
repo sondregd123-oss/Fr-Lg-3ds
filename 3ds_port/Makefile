@@ -23,7 +23,7 @@
 # Changes: pokefirered's version defines (FIRERED, REVISION, ENGLISH); game
 # data stays linked in, so INCBIN is expanded by preproc as on the GBA (no
 # __INTELLISENSE__ stubs, asset index, map loader or data pack); no voxel,
-# locale, bottom-screen or Citro3D units; devkitARM's own 3dsx link.
+# locale or Citro3D units; devkitARM's own 3dsx link.
 
 .SUFFIXES:
 # The game compile is a preprocessor pipeline; without pipefail a failing first
@@ -106,11 +106,11 @@ SCRIPT_DATA_OBJS := $(patsubst %,build/root/data/%.o,battle_ai_scripts battle_an
 LINKED_DATA_OBJS := $(filter-out $(SCRIPT_DATA_OBJS),$(GAME_DATA_OBJS))
 BUNDLE_OBJS := build/3ds_script_blob.o build/3ds_script_keep.o build/3ds_song_blob.o
 PYTHON ?= python
-PORT_HEADERS := $(wildcard include/*.h compat/*.h)
+PORT_HEADERS := $(wildcard include/*.h compat/*.h src/*.h src/*.inc src/*.bin)
 
 # Bridge units: the port's own files that live on the game side of the
 # boundary (game flags and headers, C library only, no libctru).
-BRIDGE_SRCS := src/3ds_script_loader.c src/3ds_game_bridge.c src/3ds_save.c src/3ds_test.c
+BRIDGE_SRCS := src/3ds_script_loader.c src/3ds_game_bridge.c src/3ds_save.c src/3ds_test.c src/3ds_bottom.c
 BRIDGE_OBJS := $(patsubst src/%.c,build/bridge/%.o,$(BRIDGE_SRCS))
 
 # Native units: libctru, -Werror, no game headers.
