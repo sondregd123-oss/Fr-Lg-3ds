@@ -37,7 +37,17 @@ void CtrPlatform_EndFrame(void);
  * START, RIGHT, LEFT, UP, DOWN, R, L. The Circle Pad doubles the D-pad. */
 uint16_t CtrPlatform_GbaKeys(void);
 void CtrPlatform_Shutdown(void);
+
+/* Sound (3ds_audio.c). Init returns false, and the game runs silent, when NDSP
+ * is unavailable (no DSP firmware). Queue takes one mixer frame: `frames`
+ * interleaved stereo samples as 32-bit values with 1 << 23 to full scale. */
+bool CtrAudio_Init(void);
+void CtrAudio_Queue(const int32_t *interleaved, int frames);
+void CtrAudio_Shutdown(void);
 void CtrPlatform_Log(const char *message);
+/* The system tick (a fixed 268 MHz clock, whatever the CPU speed), for timing. */
+uint64_t CtrPlatform_Ticks(void);
+float CtrPlatform_TicksToMs(uint64_t ticks);
 void CtrPlatform_Fatal(const char *message) __attribute__((noreturn));
 
 /* ── Game side (3ds_game_bridge.c) ────────────────────────────────────────── */

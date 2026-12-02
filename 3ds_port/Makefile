@@ -112,7 +112,7 @@ BRIDGE_SRCS := src/3ds_script_loader.c src/3ds_game_bridge.c
 BRIDGE_OBJS := $(patsubst src/%.c,build/bridge/%.o,$(BRIDGE_SRCS))
 
 # Native units: libctru, -Werror, no game headers.
-NATIVE_SRCS := src/main_3ds.c
+NATIVE_SRCS := src/main_3ds.c src/3ds_audio.c
 NATIVE_OBJS := $(patsubst src/%.c,build/native/%.o,$(NATIVE_SRCS))
 NATIVE_CFLAGS := $(CFLAGS) -D__3DS__ -I$(CTRULIB)/include -iquote include
 

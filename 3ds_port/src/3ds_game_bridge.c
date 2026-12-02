@@ -121,11 +121,11 @@ void Platform_ReadFlash(u16 sectorNum, u32 offset, u8 *dest, u32 size)
     memcpy(dest, FLASH_BASE + address, size);
 }
 
-void Platform_QueueAudio(s32 *audioBuffer, s32 samplesPerFrame)
+/* m4aSoundVSync hands over one mixer frame per VBlank. Its count is in bytes:
+ * two 32-bit values (left, right) per stereo sample. */
+void Platform_QueueAudio(s32 *audioBuffer, s32 byteCount)
 {
-    /* Milestone 5 queues these to NDSP. */
-    (void)audioBuffer;
-    (void)samplesPerFrame;
+    CtrAudio_Queue((const int32_t *)audioBuffer, byteCount / (s32)(2 * sizeof(s32)));
 }
 
 u16 Platform_GetKeyInput(void)
@@ -248,11 +248,48 @@ static void LogVideoRegisters(void)
            (unsigned long)REG_BG2X, (unsigned long)REG_BG2Y);
 }
 
+/* Debug aid: where each frame's time goes, averaged over 30 frames, on the
+ * bottom console (rows 28-29). Stages: the game's own logic since the last
+ * frame, the software renderer, the copy to the top screen, the game's VBlank
+ * handler (which mixes the sound), and the wait for the console's VBlank. A
+ * frame has 16.7 ms; logic + draw + copy + vblank above that halves the rate. */
+enum { STAGE_LOGIC, STAGE_DRAW, STAGE_COPY, STAGE_VBLANK, STAGE_WAIT, STAGE_COUNT };
+static u64 sStageTicks[STAGE_COUNT];
+static u64 sFrameEnd;
+static u64 sReportStart;
+static u32 sReportFrames;
+
+static void ReportFrameTimes(void)
+{
+    static const char *const names[STAGE_COUNT] = { "logic", "draw", "copy", "vblank", "wait" };
+    u64 now = CtrPlatform_Ticks();
+    float elapsedMs = CtrPlatform_TicksToMs(now - sReportStart);
+    unsigned fps10 = elapsedMs > 0.0f ? (unsigned)(sReportFrames * 10000.0f / elapsedMs) : 0;
+
+    printf("\x1b[28;0H%u.%u fps ms:", fps10 / 10, fps10 % 10);
+    for (int i = 0; i < STAGE_COUNT; i++)
+    {
+        unsigned ms10 = (unsigned)(CtrPlatform_TicksToMs(sStageTicks[i]) * 10.0f / sReportFrames);
+
+        printf(" %s %u.%u", names[i], ms10 / 10, ms10 % 10);
+        sStageTicks[i] = 0;
+    }
+    printf("   \n");
+    sReportFrames = 0;
+    sReportStart = now;
+}
+
 void VBlankIntrWait(void)
 {
+    u64 t0 = CtrPlatform_Ticks(), t1, t2, t3, t4;
+
+    if (sFrameEnd != 0)
+        sStageTicks[STAGE_LOGIC] += t0 - sFrameEnd;
     LogVideoRegisters();
     DrawFrame(sGbaFrame);
+    t1 = CtrPlatform_Ticks();
     CtrPlatform_DrawGbaFrame(sGbaFrame);
+    t2 = CtrPlatform_Ticks();
 
     REG_VCOUNT = DISPLAY_HEIGHT;
     REG_DISPSTAT |= DISPSTAT_VBLANK;
@@ -262,14 +299,26 @@ void VBlankIntrWait(void)
     REG_DISPSTAT &= ~DISPSTAT_VBLANK;
     REG_IF &= ~INTR_FLAG_VBLANK;
     REG_VCOUNT = 0;
+    t3 = CtrPlatform_Ticks();
 
     CtrPlatform_EndFrame();
+    t4 = CtrPlatform_Ticks();
+    sStageTicks[STAGE_DRAW] += t1 - t0;
+    sStageTicks[STAGE_COPY] += t2 - t1;
+    sStageTicks[STAGE_VBLANK] += t3 - t2;
+    sStageTicks[STAGE_WAIT] += t4 - t3;
+    if (sReportStart == 0)
+        sReportStart = t4;
+    else if (++sReportFrames == 30)
+        ReportFrameTimes();
+
     if (!CtrPlatform_BeginFrame())
     {
         CtrPlatform_Shutdown();
         exit(0);
     }
     REG_KEYINPUT = CtrPlatform_GbaKeys() ^ KEYS_MASK;
+    sFrameEnd = CtrPlatform_Ticks();
 }
 
 /* The GBA soft reset (A+B+START+SELECT) restarts the game; restoring its
