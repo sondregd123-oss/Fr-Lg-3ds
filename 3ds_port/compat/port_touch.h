@@ -27,6 +27,21 @@ bool8 Port_StartMenuWasTouched(void);
  * was tapped. */
 u8 Port_TappedMon(void);
 
+/*
+ * In a battle, each step that the game waits for a choice, before it reads the
+ * buttons: a tap moves the game's cursor and becomes a press of A or B.
+ */
+void Port_BattleAction(void);
+bool8 Port_BattleMove(void); /* whether the cursor went to another move */
+void Port_BattleTarget(void);
+void Port_BattleYesNo(void);
+/* When the game opens the bag: the ball that was tapped, taken from the bag,
+ * instead. ITEM_NONE if none was. */
+u16 Port_TakeThrownBall(void);
+/* When the bag or the party screen opens: it goes to the bottom screen if a tap
+ * asked for it. */
+void Port_BattleScreenOpens(void);
+
 /* Graphics that the touch menu shows, static in region_map.c. */
 enum
 {

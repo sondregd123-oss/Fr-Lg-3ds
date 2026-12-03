@@ -1,0 +1,213 @@
+FireRed 3DS change to pret/pokefirered ce6406d8c2eaf46d543c8a2606de0c3cb1951982:
+battles by touch.
+
+Where the game takes up what was tapped in a battle (3ds_port/compat/port_touch.h).
+A tap puts the game's own cursor on the choice and presses its button there, so
+the game's rules and messages apply. Everything is behind PORTABLE, so the GBA
+build is unchanged.
+
+- battle_controller_player.c: the action, the move and the target; the bag and
+  the party opened this way are shown on the bottom screen; a ball thrown from
+  the action menu goes the way of one chosen in the bag.
+- battle_controller_oak_old_man.c, battle_controller_safari.c: the same menus of
+  the first battle and of the Safari Zone.
+- battle_script_commands.c: the YES/NO boxes.
+
+diff --git a/src/battle_controller_oak_old_man.c b/src/battle_controller_oak_old_man.c
+index 71926e5..d0af7ed 100644
+--- a/src/battle_controller_oak_old_man.c
++++ b/src/battle_controller_oak_old_man.c
+@@ -17,6 +17,9 @@
+ #include "reshow_battle_screen.h"
+ #include "constants/songs.h"
+ #include "constants/items.h"
++#ifdef PORTABLE
++#include "port_touch.h"
++#endif
+ 
+ static void OakOldManHandleGetMonData(void);
+ static void OakOldManHandleGetRawMonData(void);
+@@ -188,6 +191,9 @@ static void HandleInputChooseAction(void)
+ 
+     DoBounceEffect(gActiveBattler, BOUNCE_HEALTHBOX, 7, 1);
+     DoBounceEffect(gActiveBattler, BOUNCE_MON, 7, 1);
++#ifdef PORTABLE
++    Port_BattleAction();
++#endif
+     if (JOY_NEW(A_BUTTON))
+     {
+         PlaySE(SE_SELECT);
+@@ -1873,6 +1879,9 @@ static void OakOldManHandleChooseItem(void)
+ {
+     s32 i;
+ 
++#ifdef PORTABLE
++    Port_BattleScreenOpens();
++#endif
+     BeginNormalPaletteFade(PALETTES_ALL, 0, 0, 0x10, RGB_BLACK);
+     gBattlerControllerFuncs[gActiveBattler] = OpenBagAndChooseItem;
+     gBattlerInMenuId = gActiveBattler;
+@@ -1891,6 +1900,9 @@ static void OakOldManHandleChoosePokemon(void)
+     *(&gBattleStruct->abilityPreventingSwitchout) = gBattleBufferA[gActiveBattler][3];
+     for (i = 0; i < 3; ++i)
+         gBattlePartyCurrentOrder[i] = gBattleBufferA[gActiveBattler][4 + i];
++#ifdef PORTABLE
++    Port_BattleScreenOpens();
++#endif
+     BeginNormalPaletteFade(PALETTES_ALL, 0, 0, 0x10, RGB_BLACK);
+     gBattlerControllerFuncs[gActiveBattler] = OpenPartyMenuToChooseMon;
+     gBattlerInMenuId = gActiveBattler;
+diff --git a/src/battle_controller_player.c b/src/battle_controller_player.c
+index d8e1fe7..8872922 100644
+--- a/src/battle_controller_player.c
++++ b/src/battle_controller_player.c
+@@ -23,6 +23,9 @@
+ #include "constants/moves.h"
+ #include "constants/songs.h"
+ #include "constants/sound.h"
++#ifdef PORTABLE
++#include "port_touch.h"
++#endif
+ 
+ static void PlayerHandleGetMonData(void);
+ static void PlayerHandleSetMonData(void);
+@@ -222,6 +225,9 @@ static void HandleInputChooseAction(void)
+ 
+     DoBounceEffect(gActiveBattler, BOUNCE_HEALTHBOX, 7, 1);
+     DoBounceEffect(gActiveBattler, BOUNCE_MON, 7, 1);
++#ifdef PORTABLE
++    Port_BattleAction();
++#endif
+     if (JOY_NEW(A_BUTTON))
+     {
+         PlaySE(SE_SELECT);
+@@ -323,6 +329,9 @@ static void HandleInputChooseTarget(void)
+     u8 identities[4];
+ 
+     memcpy(identities, sTargetIdentities, NELEMS(sTargetIdentities));
++#ifdef PORTABLE
++    Port_BattleTarget();
++#endif
+     DoBounceEffect(gMultiUsePlayerCursor, BOUNCE_HEALTHBOX, 15, 1);
+     i = 0;
+     if (gBattlersCount != 0)
+@@ -440,6 +449,13 @@ void HandleInputChooseMove(void)
+     struct ChooseMoveStruct *moveInfo = (struct ChooseMoveStruct *)(&gBattleBufferA[gActiveBattler][4]);
+ 
+     PreviewDeterminativeMoveTargets();
++#ifdef PORTABLE
++    if (Port_BattleMove())
++    {
++        MoveSelectionDisplayPpNumber();
++        MoveSelectionDisplayMoveType();
++    }
++#endif
+     if (JOY_NEW(A_BUTTON))
+     {
+         u8 moveTarget;
+@@ -2457,6 +2473,17 @@ static void PlayerHandleChooseItem(void)
+ {
+     s32 i;
+ 
++#ifdef PORTABLE
++    u16 ball = Port_TakeThrownBall();
++
++    if (ball != ITEM_NONE)
++    {
++        BtlController_EmitOneReturnValue(1, ball);
++        PlayerBufferExecCompleted();
++        return;
++    }
++    Port_BattleScreenOpens();
++#endif
+     BeginNormalPaletteFade(PALETTES_ALL, 0, 0, 0x10, RGB_BLACK);
+     gBattlerControllerFuncs[gActiveBattler] = OpenBagAndChooseItem;
+     gBattlerInMenuId = gActiveBattler;
+@@ -2475,6 +2502,9 @@ static void PlayerHandleChoosePokemon(void)
+     *(&gBattleStruct->abilityPreventingSwitchout) = gBattleBufferA[gActiveBattler][3];
+     for (i = 0; i < 3; ++i)
+         gBattlePartyCurrentOrder[i] = gBattleBufferA[gActiveBattler][4 + i];
++#ifdef PORTABLE
++    Port_BattleScreenOpens();
++#endif
+     BeginNormalPaletteFade(PALETTES_ALL, 0, 0, 0x10, RGB_BLACK);
+     gBattlerControllerFuncs[gActiveBattler] = OpenPartyMenuToChooseMon;
+     gBattlerInMenuId = gActiveBattler;
+diff --git a/src/battle_controller_safari.c b/src/battle_controller_safari.c
+index 4337dd7..f3343ca 100644
+--- a/src/battle_controller_safari.c
++++ b/src/battle_controller_safari.c
+@@ -14,6 +14,9 @@
+ #include "strings.h"
+ #include "constants/songs.h"
+ #include "constants/battle_anim.h"
++#ifdef PORTABLE
++#include "port_touch.h"
++#endif
+ 
+ static void SafariHandleGetMonData(void);
+ static void SafariHandleGetRawMonData(void);
+@@ -161,6 +164,9 @@ static void SafariBufferRunCommand(void)
+ 
+ static void HandleInputChooseAction(void)
+ {
++#ifdef PORTABLE
++    Port_BattleAction();
++#endif
+     if (JOY_NEW(A_BUTTON))
+     {
+         PlaySE(SE_SELECT);
+diff --git a/src/battle_script_commands.c b/src/battle_script_commands.c
+index fd70689..60fe330 100644
+--- a/src/battle_script_commands.c
++++ b/src/battle_script_commands.c
+@@ -36,6 +36,9 @@
+ #include "constants/abilities.h"
+ #include "constants/pokemon.h"
+ #include "constants/maps.h"
++#ifdef PORTABLE
++#include "port_touch.h"
++#endif
+ 
+ extern const u8 *const gBattleScriptsForMoveEffects[];
+ 
+@@ -5160,6 +5163,9 @@ static void Cmd_yesnoboxlearnmove(void)
+         BattleCreateYesNoCursorAt();
+         break;
+     case 1:
++#ifdef PORTABLE
++        Port_BattleYesNo();
++#endif
+         if (JOY_NEW(DPAD_UP) && gBattleCommunication[CURSOR_POSITION] != 0)
+         {
+             PlaySE(SE_SELECT);
+@@ -5269,6 +5275,9 @@ static void Cmd_yesnoboxstoplearningmove(void)
+         BattleCreateYesNoCursorAt();
+         break;
+     case 1:
++#ifdef PORTABLE
++        Port_BattleYesNo();
++#endif
+         if (JOY_NEW(DPAD_UP) && gBattleCommunication[CURSOR_POSITION] != 0)
+         {
+             PlaySE(SE_SELECT);
+@@ -5564,6 +5573,9 @@ static void Cmd_yesnobox(void)
+         BattleCreateYesNoCursorAt();
+         break;
+     case 1:
++#ifdef PORTABLE
++        Port_BattleYesNo();
++#endif
+         if (JOY_NEW(DPAD_UP) && gBattleCommunication[CURSOR_POSITION] != 0)
+         {
+             PlaySE(SE_SELECT);
+@@ -9805,6 +9817,9 @@ static void Cmd_trygivecaughtmonnick(void)
+         BattleCreateYesNoCursorAt();
+         break;
+     case 1:
++#ifdef PORTABLE
++        Port_BattleYesNo();
++#endif
+         if (JOY_NEW(DPAD_UP) && gBattleCommunication[CURSOR_POSITION] != 0)
+         {
+             PlaySE(SE_SELECT);

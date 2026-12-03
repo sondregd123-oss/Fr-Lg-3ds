@@ -24,6 +24,7 @@ joined by the plain C calls in `include/3ds_platform.h`.
 | `src/3ds_ppu.c`, `include/3ds_ppu.h` | the GBA picture, line by line, in software |
 | `src/3ds_bottom.c`, `include/3ds_bottom.h` | bridge: the touch menu on the bottom screen (see below) |
 | `src/3ds_bottom_plate.inc`, `src/3ds_bottom_art.h`, `src/3ds_bottom_backdrop.bin` | its buttons, icons and backdrop, from Emerald 3DS |
+| `src/3ds_bottom_battle.inc`, `src/3ds_bottom_battle_art.bin`, `src/3ds_bottom_battle_backdrop.bin` | the battle's buttons, their pictures and their backdrop, from Emerald 3DS |
 | `src/3ds_save.c` | bridge: the cartridge's flash as a file on the SD card |
 | `src/3ds_script_loader.c` | bridge: fills the script and song regions from RomFS at start-up |
 | `src/3ds_test.c` | bridge: scripted test runs (see below) |
@@ -76,6 +77,14 @@ the registered item, and OPTION > SYSTEM shows the log and the timings.
 `src/3ds_bottom_backdrop.bin` is RGB565, column by column, each from the bottom
 row up: what Emerald 3DS's `scripts/gen_menu_art.py` writes, without its header.
 
+In a battle the bottom screen has the action, the moves with their type, PP, power
+and accuracy, the target of a double battle, and YES and NO. The game's own menus
+stay on the top screen: a tap puts their cursor on the choice and presses A or B
+there (`patches/pokefirered/0007-battle-touch.patch`), so buttons and touch can be
+mixed. In a wild battle a ball can be thrown without opening the bag.
+`src/3ds_bottom_battle_backdrop.bin` and `src/3ds_bottom_battle_art.bin` are cut
+from what Emerald 3DS's `scripts/gen_battle_art.py` writes.
+
 ## Saving
 
 `sdmc:/3ds/pokefirered/pokefirered.sav` is the cartridge's 128 KiB flash, the
@@ -106,4 +115,4 @@ The game runs from the intro through a new game: it has the GBA's picture,
 buttons, saving and loading, and soft reset (A+B+START+SELECT). Sound is sent to
 NDSP, which needs the console's DSP firmware (`sdmc:/3ds/dspfirm.cdc`, dumped
 with the DSP1 homebrew); without it the game is silent. Not there: the link
-cable and the wireless adapter, and battles by touch.
+cable and the wireless adapter.

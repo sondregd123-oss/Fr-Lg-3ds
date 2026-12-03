@@ -6,7 +6,8 @@
  * contributors, https://github.com/ZallaxDev/emerald-3ds, CC BY-NC-SA 4.0).
  * RenderPlateRows and what it uses, the packing and the blending are theirs.
  * Changes: a small cache in place of theirs (no pictures made ahead of time and
- * none kept on the SD card), and this port's clip.
+ * none kept on the SD card), this port's clip, and the battle menus' plates,
+ * with the measures of their scripts/gen_battle_art.py.
  *
  * A plate is a soft shadow, an ink outline with its corners cut, a face shaded
  * top to bottom, a gloss over its top half, a light rim and faint scanlines.
@@ -23,6 +24,7 @@
 #define PLATE_MB 8
 
 enum { PLATE_STATE_NORMAL, PLATE_STATE_FOCUS, PLATE_STATE_PRESSED };
+enum { PLATE_ART_PLAIN, PLATE_ART_FIGHT, PLATE_ART_BALL };
 
 typedef struct
 {
@@ -32,11 +34,14 @@ typedef struct
     u8 slope;           /* the cream end's slant, in hundredths */
     u8 head;            /* rows of coloured top over a light face, 0 for none */
     u8 state;           /* PLATE_STATE_* */
+    u8 art;             /* PLATE_ART_*: the faint ball on the cream end */
+    u8 ring;            /* the ring's colour when it has the focus */
     Rgb base;
 } PlateSpec;
 
 static const Rgb sPlateInk = {22, 28, 38};
-static const Rgb sPlateRing = {248, 104, 48};
+/* The menu's, and the two that the battle's blinks between. */
+static const Rgb sPlateRings[] = {{248, 104, 48}, {255, 120, 40}, {255, 206, 72}};
 
 /* The normal distribution's integral, Phi(z), at z = i / 16 - 4. */
 #define PHI_STEPS 129
@@ -147,7 +152,7 @@ static float FaintBall(float dx, float dy, float r)
 static void RenderPlateRows(const PlateSpec *s, u8 *outT, u16 *outC, bool8 oddRow, int j0, int j1)
 {
     static const Rgbf white = {255, 255, 255}, black = {0, 0, 0};
-    const Rgbf base = Fl(s->base), ink = Fl(sPlateInk), ring = Fl(sPlateRing);
+    const Rgbf base = Fl(s->base), ink = Fl(sPlateInk), ring = Fl(sPlateRings[s->ring]);
     const Rgbf creamTop = {252, 245, 234}, creamLow = {236, 224, 208}, creamBall = {222, 204, 188};
     const Rgbf shadowColour = {10, 50, 44};
     bool8 pressed = s->state == PLATE_STATE_PRESSED, focus = s->state == PLATE_STATE_FOCUS;
@@ -161,6 +166,12 @@ static void RenderPlateRows(const PlateSpec *s, u8 *outT, u16 *outC, bool8 oddRo
     static const float fadeTs[4] = {0, 0.55f, 0.8f, 1};
     static const Rgbf fadeCs[4] = {{255, 255, 255}, {90, 90, 90}, {40, 40, 40}, {170, 170, 170}};
 
+    float ballX = 13, ballY = 16, ballR = 12, ballA = 0.85f;
+
+    if (s->art == PLATE_ART_FIGHT)
+        ballX = 31, ballY = hh / 2 - 1, ballR = 21, ballA = 0.9f;
+    else if (s->art == PLATE_ART_BALL)
+        ballX = 15, ballY = hh / 2, ballR = 13, ballA = 0.8f;
     if (focus)
     {
         top = Mixf(top, white, 0.15f);
@@ -227,7 +238,7 @@ static void RenderPlateRows(const PlateSpec *s, u8 *outT, u16 *outC, bool8 oddRo
 
                             Paint(&p, white, stripes[k][2] * cov * covI);
                         }
-                        Paint(&p, creamBall, 0.85f * creamCover * FaintBall(u - 13.0f, v - (oy + 16.0f), 12.0f));
+                        Paint(&p, creamBall, ballA * creamCover * FaintBall(u - ballX, v - (oy + ballY), ballR));
                     }
                     if (s->head)
                     {
@@ -324,8 +335,20 @@ static u8 *PlatePack(const u8 *t, const u16 *c, int pw, int ph, int *colsOut)
 }
 
 /* The plates made so far; when they are too many, all are made again. */
-#define PLATE_PICS   96
-#define PLATE_BUDGET (1024u * 1024u)
+#define PLATE_PICS   128
+#define PLATE_BUDGET (2048u * 1024u)
+/* How many plates and labels may still be made: -1 for any number. */
+static int sBuilds = -1;
+
+static bool MayBuild(void)
+{
+    if (sBuilds == 0)
+        return false;
+    if (sBuilds > 0)
+        sBuilds--;
+    return true;
+}
+
 typedef struct
 {
     PlateSpec spec;
@@ -350,6 +373,8 @@ static const PlatePic *PlatePicture(const PlateSpec *s, bool8 odd)
     for (int i = 0; i < sPlateCount; i++)
         if (sPlates[i].odd == odd && memcmp(&sPlates[i].spec, s, sizeof(*s)) == 0)
             return &sPlates[i];
+    if (!MayBuild())
+        return NULL;
     if (sPlateCount == PLATE_PICS || sPlateBytes > PLATE_BUDGET)
     {
         while (sPlateCount > 0)
@@ -407,28 +432,17 @@ static inline u16 Blend565(u16 p, int t, u16 c)
     return (u16)((r > 31 ? 31 : r) << 11 | (g > 63 ? 63 : g) << 5 | (b > 31 ? 31 : b));
 }
 
-/* A plate with its top left at (x, y), its cream end `cream` wide (0: none) and
- * slanted by `slope` hundredths. Returns the top of its face, lower when it is
- * pressed. */
-static int PlateEx(int x, int y, int w, int h, Rgb base, u8 state, int cream, int slope)
+/* A plate with its top left at (x, y). Returns the top of its face, lower when
+ * it is pressed. */
+static int DrawPlate(int x, int y, const PlateSpec *s)
 {
     int x0 = x - PLATE_ML, y0 = y - PLATE_MT, i0, i1, j0, j1;
-    const PlatePic *p;
-    PlateSpec s;
+    const PlatePic *p = PlatePicture(s, (y0 & 1) != 0);
 
-    memset(&s, 0, sizeof(s));
-    s.w = w;
-    s.h = h;
-    s.cream = cream;
-    s.cut = h / 5 < 3 ? 3 : h / 5 > 5 ? 5 : h / 5;
-    s.slope = slope;
-    s.state = state;
-    s.base = base;
-    p = PlatePicture(&s, (y0 & 1) != 0);
     if (p == NULL)
     {
         /* No memory for its picture: a flat face, so that the screen works. */
-        Fill(x, y, w, h, PackRgb(base.r, base.g, base.b));
+        Fill(x, y, s->w, s->h, PackRgb(s->base.r, s->base.g, s->base.b));
         return y;
     }
     i0 = max(0, sClip.left - x0);
@@ -444,7 +458,24 @@ static int PlateEx(int x, int y, int w, int h, Rgb base, u8 state, int cream, in
         for (int j = j0; j < j1; j++, dst--, t++, c++)
             *dst = *t == 255 ? Add565(*dst, *c) : *t == 0 ? *c : Blend565(*dst, *t, *c);
     }
-    return y + (state == PLATE_STATE_PRESSED ? PLATE_SINK : 0);
+    return y + (s->state == PLATE_STATE_PRESSED ? PLATE_SINK : 0);
+}
+
+/* The menu's: the cream end `cream` wide (0: none), slanted by `slope`
+ * hundredths. */
+static int PlateEx(int x, int y, int w, int h, Rgb base, u8 state, int cream, int slope)
+{
+    PlateSpec s;
+
+    memset(&s, 0, sizeof(s));
+    s.w = w;
+    s.h = h;
+    s.cream = cream;
+    s.cut = h / 5 < 3 ? 3 : h / 5 > 5 ? 5 : h / 5;
+    s.slope = slope;
+    s.state = state;
+    s.base = base;
+    return DrawPlate(x, y, &s);
 }
 
 static int Plate(int x, int y, int w, int h, Rgb base, u8 state)

@@ -7,7 +7,7 @@ and contributors.
 
 **Status:** the game runs on the top screen at the GBA's own resolution, with
 buttons, sound and saving, and the bottom screen is a touch menu in the style
-of Emerald 3DS. See `3ds_port/README.md` for what works and what does
+of Emerald 3DS, in battles too. See `3ds_port/README.md` for what works and what does
 not.
 
 This repository holds only the port: its patches to the decompilation, the

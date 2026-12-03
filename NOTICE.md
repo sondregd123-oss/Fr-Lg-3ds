@@ -25,7 +25,9 @@ from Emerald 3DS. Each keeps its own terms; `LICENSE-PORT.md`
   port does not use (languages, voxel overworld, data pack) removed. The
   bottom screen's design, its icons (`3ds_port/src/3ds_bottom_art.h`) and its
   backdrop (`3ds_port/src/3ds_bottom_backdrop.bin`, written by its
-  `scripts/gen_menu_art.py`) are Emerald 3DS's too.
+  `scripts/gen_menu_art.py`) are Emerald 3DS's too, and so are the battle
+  buttons' design and pictures (`3ds_port/src/3ds_bottom_battle*`, the two
+  `.bin` files cut from the output of its `scripts/gen_battle_art.py`).
 
 ## Libraries used by the build
 

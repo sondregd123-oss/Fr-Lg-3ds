@@ -7,6 +7,8 @@
  *   y 38..202  the page
  *   y 204..240 the dock, one button a page
  *
+ * In a battle it has the battle's menus instead (3ds_bottom_battle.inc).
+ *
  * The pages are read from the game's own variables. Where something has to
  * happen, the game does it: a tap becomes a request that the game takes up
  * where it handles the START button (compat/port_touch.h), so its rules and
@@ -36,7 +38,11 @@
 #include <string.h>
 
 #include "global.h"
+#include "battle.h"
+#include "battle_anim.h"
+#include "battle_controllers.h"
 #include "battle_interface.h"
+#include "battle_main.h"
 #include "data.h"
 #include "event_data.h"
 #include "item.h"
@@ -61,7 +67,10 @@
 #include "string_util.h"
 #include "task.h"
 #include "text.h"
+#include "util.h"
+#include "constants/battle_script_commands.h"
 #include "constants/items.h"
+#include "constants/moves.h"
 #include "constants/region_map_sections.h"
 #include "constants/songs.h"
 #include "constants/trainers.h"
@@ -451,6 +460,8 @@ static void TextRight(int right, int y, const u8 *text, int font, const Style *s
  * the map's. */
 #define WINDOW_X ((SCREEN_W - CTR_GBA_WIDTH) / 2)
 #define WINDOW_Y (AREA_Y + 2)
+/* In a battle, with CANCEL under it. */
+#define BATTLE_WINDOW_Y 20
 #define MAP_W    248
 #define MAP_H    160
 #define MAP_X    ((SCREEN_W - MAP_W) / 2)
@@ -477,7 +488,15 @@ enum
     SPOT_GROUP = SPOT_TAB + 2,              /* + place in the tab */
     SPOT_MON = SPOT_GROUP + 2,              /* + party slot */
     SPOT_OPTION = SPOT_MON + PARTY_SIZE,    /* + row */
-    SPOT_ROW = SPOT_OPTION + 8,             /* + place in the pocket */
+    SPOT_ACTION = SPOT_OPTION + 8,          /* + FIGHT, BAG, POKeMON, RUN */
+    SPOT_BALL = SPOT_ACTION + 4,            /* throws the ball shown */
+    SPOT_BALL_BACK,
+    SPOT_BALL_NEXT,
+    SPOT_MOVE,                              /* + move */
+    SPOT_TARGET = SPOT_MOVE + 4,            /* + place on the field */
+    SPOT_ANSWER = SPOT_TARGET + 4,          /* + YES, NO */
+    SPOT_BACK = SPOT_ANSWER + 2,            /* B */
+    SPOT_ROW,                               /* + place in the pocket */
 };
 
 #define MAX_ITEMS 64
@@ -489,6 +508,28 @@ struct MonShown
     u8 level, gender, status, holdsItem;
     u8 name[POKEMON_NAME_LENGTH + 1];
     u32 personality;
+};
+
+/* What the game waits for in a battle. */
+enum { ASK_NONE, ASK_ACTION, ASK_MOVE, ASK_TARGET, ASK_YES_NO };
+
+struct TargetShown
+{
+    u16 species, hp, maxHp;
+    u8 level, gender, live;
+    u8 name[POKEMON_NAME_LENGTH + 1];
+    u32 personality;
+};
+
+struct BattleShown
+{
+    u8 on, ask, battler, cursor, blink;
+    u8 safari, safariBalls, ballKinds;
+    u16 ball, ballCount; /* the one that a tap throws */
+    u8 party[PARTY_SIZE];
+    u16 moves[MAX_MON_MOVES];
+    u8 pp[MAX_MON_MOVES], maxPp[MAX_MON_MOVES];
+    struct TargetShown targets[MAX_BATTLERS_COUNT];
 };
 
 /* Compared byte by byte with what was last drawn, so only plain values, and
@@ -524,6 +565,7 @@ struct Shown
 
     /* The back of the card. */
     u8 cardBack;
+    struct BattleShown battle;
     u32 hallOfFame; /* play time */
     u16 linkWins, linkLosses, trades;
 };
@@ -531,6 +573,7 @@ struct Shown
 static struct Shown sNow, sDrawn;
 static u32 sStep;
 static bool sEverDrawn, sRunChosen;
+static u32 sBackUntil; /* B is held for the game until this step */
 
 /* A string's first characters, with nothing behind the end that could make two
  * equal strings look different. */
@@ -1288,6 +1331,13 @@ static void DrawOptions(void)
     }
 }
 
+static bool Inside(int x, int y, int left, int top, int w, int h)
+{
+    return x >= left && x < left + w && y >= top && y < top + h;
+}
+
+#include "3ds_bottom_battle.inc"
+
 /* ── Header, dock and the game's window ───────────────────────────────────── */
 
 static bool DockButtonOn(int page)
@@ -1388,6 +1438,11 @@ static void DrawAll(void)
     if (!sNow.playing)
     {
         DrawWelcome();
+        return;
+    }
+    if (sNow.battle.on)
+    {
+        DrawBattle();
         return;
     }
     if (sNow.window)
@@ -1543,6 +1598,18 @@ bool8 Port_StartMenuWasTouched(void)
     return sOpenedByTouch;
 }
 
+void Port_BattleScreenOpens(void)
+{
+    /* Only a tap's: the game also opens these when a Pokemon has fainted. */
+    if (!sAsk.screen || sTop.state != TOP_LIVE)
+        return;
+    sAsk.screen = false;
+    sTop.state = TOP_HELD;
+    sTop.field = gMain.callback2;
+    sTop.left = false;
+    sTop.since = sTop.quiet = sStep;
+}
+
 static void FollowTop(void)
 {
     if (sTop.state == TOP_LIVE)
@@ -1559,7 +1626,8 @@ static void FollowTop(void)
     if (sTop.state == TOP_ASKED && sStep - sTop.since > 8 && sRequest.option == OPTION_NONE)
         ReleaseTop();
     /* Back in the field: the player walks, or a script runs on without a fade. */
-    else if (sTop.left && (!ArePlayerFieldControlsLocked() || sStep - sTop.quiet > 30))
+    else if (sTop.left && (gMain.inBattle ? sStep - sTop.quiet > 1
+                           : !ArePlayerFieldControlsLocked() || sStep - sTop.quiet > 30))
         ReleaseTop();
     else if (sStep - sTop.quiet > 120)
         ReleaseTop();
@@ -1577,10 +1645,12 @@ bool Bottom_WantsPicture(void)
 
 void Bottom_TakePicture(const uint16_t *pixels)
 {
+    int top = sNow.battle.on ? BATTLE_WINDOW_Y : WINDOW_Y;
+
     for (int x = 0; x < CTR_GBA_WIDTH; x++)
     {
         const u16 *from = pixels + x;
-        u16 *out = &sCanvas[(WINDOW_X + x) * SCREEN_H + SCREEN_H - 1 - WINDOW_Y];
+        u16 *out = &sCanvas[(WINDOW_X + x) * SCREEN_H + SCREEN_H - 1 - top];
 
         for (int y = 0; y < CTR_GBA_HEIGHT; y++, from += CTR_GBA_WIDTH)
             *out-- = FromGba(*from);
@@ -1606,11 +1676,6 @@ static struct
 static struct { bool on; int page; u32 until; } sLeaving;
 static u32 sSelectUntil;
 
-static bool Inside(int x, int y, int left, int top, int w, int h)
-{
-    return x >= left && x < left + w && y >= top && y < top + h;
-}
-
 static int SpotAt(int x, int y)
 {
     bool party = sNow.hasParty && sNow.mons[0].species != SPECIES_NONE;
@@ -1619,6 +1684,8 @@ static int SpotAt(int x, int y)
         return SPOT_LOG;
     if (!sNow.playing)
         return Inside(x, y, 125, DOCK_Y, 70, SCREEN_H - DOCK_Y) ? SPOT_LOG : SPOT_NONE;
+    if (sNow.battle.on)
+        return BattleSpotAt(x, y);
     if (y >= DOCK_Y)
     {
         int page = min(x * PAGE_COUNT / SCREEN_W, PAGE_COUNT - 1);
@@ -1703,6 +1770,8 @@ static void Tap(int spot, int x, int y)
 {
     if (spot == SPOT_LOG)
         sNow.log = !sNow.log;
+    else if (spot >= SPOT_ACTION && spot < SPOT_ROW)
+        TapBattle(spot);
     else if (spot >= SPOT_DOCK && spot < SPOT_DOCK + PAGE_COUNT)
     {
         if (!sNow.window)
@@ -1823,6 +1892,8 @@ uint16_t Bottom_Keys(uint16_t held)
         else if (sStep % 12 < 3)
             held |= A_BUTTON;
     }
+    if (sStep < sBackUntil && sNow.window)
+        held |= B_BUTTON;
     if (sStep < sSelectUntil)
         held |= SELECT_BUTTON;
     /* RUN: B is held for the player while walking, and B then walks. */
@@ -1856,7 +1927,8 @@ static void Gather(void)
     sNow.free = sTop.state == TOP_LIVE && sStep - sLastAsked < FREE_STEPS && !ArePlayerFieldControlsLocked();
     if (sTop.state == TOP_LIVE && FuncIsActiveTask(Task_StartMenuHandleInput) && sStep - sLastAsked < 2)
         sNow.free = TRUE;
-    if (sStep % GATHER_STEPS != 0)
+    GatherBattle();
+    if (sNow.battle.on || sStep % GATHER_STEPS != 0)
         return;
     sNow.hasPokedex = FlagGet(FLAG_SYS_POKEDEX_GET);
     sNow.hasParty = FlagGet(FLAG_SYS_POKEMON_GET);
@@ -1908,8 +1980,17 @@ void Bottom_Step(void)
         sDrawn.log = TRUE;
         return;
     }
+    if (sNow.battle.on)
+    {
+        u8 foreground, background, shadow;
+
+        SaveTextColors(&foreground, &background, &shadow);
+        GenerateFontHalfRowLookupTable(1, 0, 2);
+        WarmBattle();
+        RestoreTextColors(&foreground, &background, &shadow);
+    }
     changed = !sEverDrawn || memcmp(&sNow, &sDrawn, sizeof(sNow)) != 0;
-    walking = sNow.playing && sNow.page == PAGE_PARTY && !sNow.window && sStep / ICON_STEPS != icons;
+    walking = sNow.playing && sNow.page == PAGE_PARTY && !sNow.window && !sNow.battle.on && sStep / ICON_STEPS != icons;
     if (changed || walking)
     {
         u8 foreground, background, shadow;
