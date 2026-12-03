@@ -7,7 +7,7 @@
  * One command a line, in order of their game step (60 a second):
  *     120 keys 001        hold these buttons from here on (KEYINPUT bits, hex)
  *     130 keys 0
- *     600 shot title      write the 240x160 picture to title.bin (raw, 15-bit)
+ *     600 shot title      write the top screen to title.bin (CtrPlatform_TopPicture)
  *     610 touch 40,200    touch the bottom screen here from here on
  *     614 touch off
  *     650 menu party      write the 320x240 touch menu to party.bin (RGB565,

@@ -1,0 +1,329 @@
+FireRed 3DS change to pret/pokefirered ce6406d8c2eaf46d543c8a2606de0c3cb1951982:
+the world on the whole top screen.
+
+Where the game tells the wide field view (3ds_port/compat/port_wide.h) what it
+draws. Everything is behind PORTABLE, so the GBA build is unchanged.
+
+- field_camera.c: the map, its changed metatiles and doors, and the scrolling.
+- sprite.c: each sprite's whole coordinates, which OAM has too few bits for.
+- battle_transition.c: when a transition works on the field's picture.
+- field_weather_effects.c: which sprites are the fog's, which repeat.
+- event_object_movement.c: objects exist and are drawn as far as the screen goes;
+  those only the wider screen shows give way to those the GBA would have.
+
+diff --git a/src/battle_transition.c b/src/battle_transition.c
+index 970fb11..d54e28b 100644
+--- a/src/battle_transition.c
++++ b/src/battle_transition.c
+@@ -17,6 +17,9 @@
+ #include "scanline_effect.h"
+ #include "event_object_movement.h"
+ #include "constants/songs.h"
++#ifdef PORTABLE
++#include "port_wide.h"
++#endif
+ 
+ #define PALTAG_UNUSED_MUGSHOT 0x100A
+ 
+@@ -657,6 +660,9 @@ static void LaunchBattleTransitionTask(u8 transitionId)
+ 
+ static void Task_BattleTransition(u8 taskId)
+ {
++#ifdef PORTABLE
++    Port_WideTransitionRuns();
++#endif
+     while (sTaskHandlers[gTasks[taskId].tState](&gTasks[taskId]));
+ }
+ 
+@@ -2869,6 +2875,9 @@ static void InitTransitionData(void)
+ 
+ static void VBlankCB_BattleTransition(void)
+ {
++#ifdef PORTABLE
++    Port_WideTransition();
++#endif
+     LoadOam();
+     ProcessSpriteCopyRequests();
+     TransferPlttBuffer();
+diff --git a/src/event_object_movement.c b/src/event_object_movement.c
+index 8e82824..9f0a3a1 100644
+--- a/src/event_object_movement.c
++++ b/src/event_object_movement.c
+@@ -1202,6 +1202,9 @@ static const u8 sPlayerDirectionToCopyDirection[][4] = {
+ };
+ 
+ #include "data/object_events/movement_action_func_tables.h"
++#ifdef PORTABLE
++#include "port_wide.h"
++#endif
+ 
+ static void ClearObjectEvent(struct ObjectEvent *objectEvent)
+ {
+@@ -1789,6 +1792,68 @@ u8 CreateFameCheckerObject(u8 graphicsId, u8 localId, s16 x, s16 y)
+     return spriteId;
+ }
+ 
++#ifdef PORTABLE
++// Objects exist as far as the top screen shows, five metatiles more on the sides
++// and three above and below. The game has room for sixteen, so those that the GBA
++// would have come first: the others are made after them and give way to them.
++#define WIDE_MORE_X 5
++#define WIDE_MORE_Y 3
++
++static bool8 IsInObjectView(s16 x, s16 y, s16 moreX, s16 moreY)
++{
++    return x >= gSaveBlock1Ptr->pos.x - 2 - moreX && x <= gSaveBlock1Ptr->pos.x + MAP_OFFSET_W + 2 + moreX
++        && y >= gSaveBlock1Ptr->pos.y - moreY && y <= gSaveBlock1Ptr->pos.y + MAP_OFFSET_H + 2 + moreY;
++}
++
++static void MakeRoomForObject(void)
++{
++    u8 i, j, outside = OBJECT_EVENTS_COUNT;
++
++    for (i = 0; i < OBJECT_EVENTS_COUNT; i++)
++    {
++        struct ObjectEvent *objectEvent = &gObjectEvents[i];
++
++        if (!objectEvent->active)
++            return;
++        for (j = 0; j < NELEMS(gLinkPlayerObjectEvents); j++)
++        {
++            if (gLinkPlayerObjectEvents[j].active && i == gLinkPlayerObjectEvents[j].objEventId)
++                break;
++        }
++        if (j == NELEMS(gLinkPlayerObjectEvents) && !objectEvent->isPlayer && !objectEvent->heldMovementActive
++         && !IsInObjectView(objectEvent->currentCoords.x, objectEvent->currentCoords.y, 0, 0)
++         && !IsInObjectView(objectEvent->initialCoords.x, objectEvent->initialCoords.y, 0, 0))
++            outside = i;
++    }
++    if (outside != OBJECT_EVENTS_COUNT)
++        RemoveObjectEvent(&gObjectEvents[outside]);
++}
++
++void TrySpawnObjectEvents(s16 cameraX, s16 cameraY)
++{
++    u8 i, more;
++
++    if (gMapHeader.events == NULL)
++        return;
++    for (more = 0; more < 2; more++)
++    {
++        for (i = 0; i < gMapHeader.events->objectEventCount; i++)
++        {
++            struct ObjectEventTemplate *template = &gSaveBlock1Ptr->objectEventTemplates[i];
++            s16 npcX = template->x + MAP_OFFSET;
++            s16 npcY = template->y + MAP_OFFSET;
++
++            if (IsInObjectView(npcX, npcY, 0, 0) == more || !IsInObjectView(npcX, npcY, WIDE_MORE_X, WIDE_MORE_Y)
++             || FlagGet(template->flagId))
++                continue;
++            if (!more && GetObjectEventIdByLocalIdAndMap(template->localId, gSaveBlock1Ptr->location.mapNum,
++                                                         gSaveBlock1Ptr->location.mapGroup) == OBJECT_EVENTS_COUNT)
++                MakeRoomForObject();
++            TrySpawnObjectEventTemplate(template, gSaveBlock1Ptr->location.mapNum, gSaveBlock1Ptr->location.mapGroup, cameraX, cameraY);
++        }
++    }
++}
++#else
+ void TrySpawnObjectEvents(s16 cameraX, s16 cameraY)
+ {
+     u8 i;
+@@ -1816,6 +1881,8 @@ void TrySpawnObjectEvents(s16 cameraX, s16 cameraY)
+     }
+ }
+ 
++#endif
++
+ void RemoveObjectEventsOutsideView(void)
+ {
+     u8 i, j;
+@@ -1845,6 +1912,12 @@ static void RemoveObjectEventIfOutsideView(struct ObjectEvent *objectEvent)
+     s16 top =    gSaveBlock1Ptr->pos.y;
+     s16 bottom = gSaveBlock1Ptr->pos.y + MAP_OFFSET_H + 2;
+ 
++#ifdef PORTABLE
++    left -= WIDE_MORE_X;
++    right += WIDE_MORE_X;
++    top -= WIDE_MORE_Y;
++    bottom += WIDE_MORE_Y;
++#endif
+     if (objectEvent->currentCoords.x >= left && objectEvent->currentCoords.x <= right
+      && objectEvent->currentCoords.y >= top && objectEvent->currentCoords.y <= bottom)
+         return;
+@@ -8001,6 +8074,12 @@ static void CalcWhetherObjectIsOffscreen(struct ObjectEvent *objectEvent, struct
+     {
+         minX = -16;
+     }
++#ifdef PORTABLE
++    if ((s16)x >= DISPLAY_WIDTH + PORT_VIEW_X + 16 || (s16)x2 < minX - PORT_VIEW_X
++     || (s16)y >= DISPLAY_HEIGHT + PORT_VIEW_Y + 16 || (s16)y2 < -16 - PORT_VIEW_Y)
++        objectEvent->offScreen = TRUE;
++    return;
++#endif
+     if ((s16)x >= (DISPLAY_WIDTH + 16) || (s16)x2 < minX)
+     {
+         objectEvent->offScreen = TRUE;
+@@ -9204,10 +9283,16 @@ void UpdateObjectEventSpriteInvisibility(struct Sprite *sprite, bool8 invisible)
+     x2 = x - (sprite->centerToCornerVecX >> 1);
+     y2 = y - (sprite->centerToCornerVecY >> 1);
+ 
++#ifdef PORTABLE
++    if ((s16)x >= DISPLAY_WIDTH + PORT_VIEW_X + 16 || x2 < -16 - PORT_VIEW_X
++     || (s16)y >= DISPLAY_HEIGHT + PORT_VIEW_Y + 16 || y2 < -16 - PORT_VIEW_Y)
++        sprite->invisible = TRUE;
++#else
+     if ((s16)x >= DISPLAY_WIDTH + 16 || x2 < -16)
+         sprite->invisible = TRUE;
+     if ((s16)y >= DISPLAY_HEIGHT + 16 || y2 < -16)
+         sprite->invisible = TRUE;
++#endif
+ }
+ 
+ #define sInvisible     data[2]
+diff --git a/src/field_camera.c b/src/field_camera.c
+index 88f94bf..76a022e 100644
+--- a/src/field_camera.c
++++ b/src/field_camera.c
+@@ -6,6 +6,9 @@
+ #include "event_object_movement.h"
+ #include "new_menu_helpers.h"
+ #include "overworld.h"
++#ifdef PORTABLE
++#include "port_wide.h"
++#endif
+ 
+ EWRAM_DATA bool8 gBikeCameraAheadPanback = FALSE;
+ 
+@@ -82,6 +85,11 @@ void FieldUpdateBgTilemapScroll(void)
+     SetGpuReg(REG_OFFSET_BG2VOFS, r4);
+     SetGpuReg(REG_OFFSET_BG3HOFS, r5);
+     SetGpuReg(REG_OFFSET_BG3VOFS, r4);
++#ifdef PORTABLE
++    // How far into a step the camera is: what the pixels are ahead of the tiles.
++    Port_WideScroll((s8)(sFieldCameraOffset.xPixelOffset - sFieldCameraOffset.xTileOffset * 8) + sHorizontalCameraPan,
++                    (s8)(sFieldCameraOffset.yPixelOffset - sFieldCameraOffset.yTileOffset * 8) + sVerticalCameraPan + 8);
++#endif
+ }
+ 
+ void FieldCameraGetPixelOffsetAtGround(s16 *hofs_p, s16 *vofs_p)
+@@ -93,6 +101,9 @@ void FieldCameraGetPixelOffsetAtGround(s16 *hofs_p, s16 *vofs_p)
+ void DrawWholeMapView(void)
+ {
+     DrawWholeMapViewInternal(gSaveBlock1Ptr->pos.x, gSaveBlock1Ptr->pos.y, gMapHeader.mapLayout);
++#ifdef PORTABLE
++    Port_WideDrawAll();
++#endif
+    // sFieldCameraOffset.copyBGToVRAM = TRUE;
+ }
+ 
+@@ -131,6 +142,9 @@ static void RedrawMapSlicesForCameraUpdate(struct FieldCameraOffset *cameraOffse
+         RedrawMapSliceNorth(cameraOffset, mapLayout);
+     if (y < 0)
+         RedrawMapSliceSouth(cameraOffset, mapLayout);
++#ifdef PORTABLE
++    Port_WideMoved(x / 2, y / 2);
++#endif
+     cameraOffset->copyBGToVRAM = TRUE;
+ }
+ 
+@@ -204,6 +218,9 @@ void CurrentMapDrawMetatileAt(int x, int y)
+ {
+     int offset = MapPosToBgTilemapOffset(&sFieldCameraOffset, x, y);
+ 
++#ifdef PORTABLE
++    Port_WideDrawAt(x, y);
++#endif
+     if (offset >= 0)
+     {
+         DrawMetatileAt(gMapHeader.mapLayout, offset, x, y);
+@@ -215,6 +232,9 @@ void DrawDoorMetatileAt(int x, int y, const u16 *tiles)
+ {
+     int offset = MapPosToBgTilemapOffset(&sFieldCameraOffset, x, y);
+ 
++#ifdef PORTABLE
++    Port_WideDrawDoor(x, y, tiles);
++#endif
+     if (offset >= 0)
+     {
+         DrawMetatile(1, tiles, offset);
+diff --git a/src/field_weather_effects.c b/src/field_weather_effects.c
+index 6d69e35..1795bda 100644
+--- a/src/field_weather_effects.c
++++ b/src/field_weather_effects.c
+@@ -10,6 +10,9 @@
+ #include "constants/songs.h"
+ #include "task.h"
+ #include "trig.h"
++#ifdef PORTABLE
++#include "port_wide.h"
++#endif
+ 
+ //------------------------------------------------------------------------------
+ // WEATHER_SUNNY_CLOUDS
+@@ -1397,6 +1400,13 @@ static void FogHorizontalSpriteCallback(struct Sprite *sprite)
+     }
+ }
+ 
++#ifdef PORTABLE
++bool8 Port_IsFogSprite(const struct Sprite *sprite)
++{
++    return sprite->callback == FogHorizontalSpriteCallback;
++}
++#endif
++
+ static void CreateFogHorizontalSprites(void)
+ {
+     u16 i;
+diff --git a/src/sprite.c b/src/sprite.c
+index 106bf2a..d826f72 100644
+--- a/src/sprite.c
++++ b/src/sprite.c
+@@ -1,5 +1,8 @@
+ #include "global.h"
+ #include "gflib.h"
++#ifdef PORTABLE
++#include "port_wide.h"
++#endif
+ 
+ #define MAX_SPRITE_COPY_REQUESTS 64
+ 
+@@ -476,11 +479,24 @@ void AddSpritesToOamBuffer(void)
+     int i = 0;
+     u8 oamIndex = 0;
+ 
++#ifdef PORTABLE
++    Port_WideSpritesBegin();
++#endif
+     while (i < MAX_SPRITES)
+     {
+         struct Sprite *sprite = &gSprites[gSpriteOrder[i]];
++#ifdef PORTABLE
++        u8 first = oamIndex;
++        bool8 full = sprite->inUse && !sprite->invisible && AddSpriteToOamBuffer(sprite, &oamIndex);
++
++        if (oamIndex != first)
++            Port_WideSpriteAdded(sprite, first, oamIndex);
++        if (full)
++            return;
++#else
+         if (sprite->inUse && !sprite->invisible && AddSpriteToOamBuffer(sprite, &oamIndex))
+             return;
++#endif
+         i++;
+     }
+ 
+@@ -641,7 +657,14 @@ void ResetOamRange(u8 a, u8 b)
+ void LoadOam(void)
+ {
+     if (!gMain.oamLoadDisabled)
++#ifdef PORTABLE
++    {
+         CpuCopy32(gMain.oamBuffer, (void *)OAM, sizeof(gMain.oamBuffer));
++        Port_WideSpritesLoaded();
++    }
++#else
++        CpuCopy32(gMain.oamBuffer, (void *)OAM, sizeof(gMain.oamBuffer));
++#endif
+ }
+ 
+ void ClearSpriteCopyRequests(void)

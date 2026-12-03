@@ -17,6 +17,7 @@
 #include <string.h>
 
 #include "global.h"
+#include "battle_main.h"
 #include "main.h"
 #include "malloc.h"
 #include "title_screen.h"
@@ -31,6 +32,7 @@
 #include "3ds_platform.h"
 #include "3ds_ppu.h"
 #include "3ds_test.h"
+#include "3ds_wide.h"
 
 /* The game's malloc.h renames these to its own heap, which AgbMain sets up. */
 #undef malloc
@@ -236,7 +238,7 @@ u32 VerifyFlashSector(u16 sectorNum, u8 *src)
  * serial, timer 3, H-blank, V-blank. */
 enum { FIRERED_INTR_VCOUNT = 0, FIRERED_INTR_HBLANK = 3, FIRERED_INTR_VBLANK = 4 };
 
-static u16 sGbaFrame[CTR_GBA_WIDTH * CTR_GBA_HEIGHT];
+static u16 sGbaFrame[PPU_MAX_WIDTH * CTR_GBA_HEIGHT];
 
 /*
  * The 160 visible lines. For each, as on the GBA: the V-count interrupt (the
@@ -245,12 +247,13 @@ static u16 sGbaFrame[CTR_GBA_WIDTH * CTR_GBA_HEIGHT];
  * change registers for the next line. A frame that is not drawn still runs
  * them: the game depends on the interrupts, not on the picture.
  */
-static void RunVisibleLines(bool draw)
+static void RunVisibleLines(bool draw, bool wide, int margin)
 {
     const struct PpuMemory mem = {
         VRAM_, (const uint16_t *)PLTT, (const uint16_t *)OAM, (const volatile uint16_t *)REG_BASE
     };
 
+    Ppu_SetMargin(margin);
     if (draw)
         Ppu_BeginFrame(&mem);
     for (int line = 0; line < CTR_GBA_HEIGHT; line++)
@@ -263,7 +266,9 @@ static void RunVisibleLines(bool draw)
                 gIntrTable[FIRERED_INTR_VCOUNT]();
         }
         if (draw)
-            Ppu_DrawLine(&mem, line, sGbaFrame + line * CTR_GBA_WIDTH);
+            Ppu_DrawLine(&mem, line, sGbaFrame + line * (CTR_GBA_WIDTH + 2 * margin));
+        if (wide)
+            Wide_TakeLine(line);
         REG_DISPSTAT |= DISPSTAT_HBLANK;
         RunDMAs(DMA_HBLANK);
         if (REG_DISPSTAT & DISPSTAT_HBLANK_INTR)
@@ -323,16 +328,22 @@ void VBlankIntrWait(void)
 {
     bool draw = CtrPlatform_ShouldDraw() || Test_NeedsPicture();
     bool held = Bottom_HoldsTop();
+    /* The field has a picture of its own, the whole top screen's. */
+    bool wide = draw && !held && Wide_Active() && CtrPlatform_TopPicture() != NULL;
+    /* In a battle things come in from the sides: there is more of it there. */
+    int margin = gMain.callback2 == BattleMainCB2 && !Bottom_WantsPicture() ? PPU_MARGIN : 0;
     u64 t0 = CtrPlatform_Ticks(), t1, t2, t3;
 
     if (sStepEnd != 0)
         sTimes[TIME_LOGIC] += t0 - sStepEnd;
-    RunVisibleLines(draw);
+    RunVisibleLines(draw && !wide, wide, margin);
+    if (wide)
+        Wide_Draw(CtrPlatform_TopPicture());
     t1 = CtrPlatform_Ticks();
     if (draw && Bottom_WantsPicture())
         Bottom_TakePicture(sGbaFrame);
-    if (draw && !held)
-        CtrPlatform_DrawGbaFrame(sGbaFrame);
+    if (draw && !held && !wide)
+        CtrPlatform_DrawGbaFrame(sGbaFrame, margin);
     t2 = CtrPlatform_Ticks();
 
     /* Timer 1 counts the GBA's clock from the intro on, and what it has reached
@@ -344,8 +355,10 @@ void VBlankIntrWait(void)
     REG_VCOUNT = CTR_GBA_HEIGHT;
     REG_DISPSTAT |= DISPSTAT_VBLANK;
     REG_IF |= INTR_FLAG_VBLANK;
+    Wide_BeginVBlank();
     if (REG_IME && (REG_IE & INTR_FLAG_VBLANK) && gIntrTable[FIRERED_INTR_VBLANK] != NULL)
         gIntrTable[FIRERED_INTR_VBLANK]();
+    Wide_EndVBlank();
     REG_DISPSTAT &= ~DISPSTAT_VBLANK;
     REG_IF &= ~INTR_FLAG_VBLANK;
     REG_VCOUNT = 0;
@@ -354,7 +367,7 @@ void VBlankIntrWait(void)
     Bottom_Step();
     sTimes[TIME_MENU] += CtrPlatform_Ticks() - t3;
     Save_Flush();
-    Test_Step(sGbaFrame, ARRAY_COUNT(sGbaFrame));
+    Test_Step(CtrPlatform_TopPicture(), CTR_TOP_WIDTH * CTR_TOP_HEIGHT);
     sTimes[draw ? TIME_PICTURE : TIME_LINES] += t1 - t0;
     sTimes[TIME_COPY] += t2 - t1;
     sTimes[TIME_VBLANK] += t3 - t2;
@@ -405,12 +418,13 @@ void SoftReset(u32 resetFlags)
      * reset again at once. */
     do
     {
-        Test_Step(sGbaFrame, ARRAY_COUNT(sGbaFrame));
+        Test_Step(CtrPlatform_TopPicture(), CTR_TOP_WIDTH * CTR_TOP_HEIGHT);
         CtrPlatform_EndFrame(false);
         QuitIfClosed();
     } while (Test_Keys(CtrPlatform_GbaKeys()) != 0);
     Test_Log("soft reset\n");
     Bottom_Reset();
+    Wide_Reset();
 
     memcpy(__ctr_game_data, sDataAtStart, __ctr_game_data_end - __ctr_game_data);
     memset(__ctr_game_bss, 0, __ctr_game_bss_end - __ctr_game_bss);

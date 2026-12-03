@@ -12,6 +12,10 @@
 
 #define PPU_WIDTH  240
 #define PPU_HEIGHT 160
+/* What the GBA has beside its screen, drawn too: up to 268 pixels, the top
+ * screen's width at one and a half times the size. */
+#define PPU_MARGIN 14
+#define PPU_MAX_WIDTH (PPU_WIDTH + 2 * PPU_MARGIN)
 
 struct PpuMemory
 {
@@ -24,6 +28,9 @@ struct PpuMemory
 /* Call before line 0: lists the frame's sprites and reloads the affine
  * backgrounds' reference points. */
 void Ppu_BeginFrame(const struct PpuMemory *mem);
+/* How many pixels each line has more on both sides from now on: 0 or PPU_MARGIN.
+ * Call between frames. */
+void Ppu_SetMargin(int margin);
 /* Draws one line as 15-bit colours (red in the low bits) with the registers as
  * they are now. Lines go in order, 0 to 159. */
 void Ppu_DrawLine(const struct PpuMemory *mem, int line, uint16_t *out);

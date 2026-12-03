@@ -25,12 +25,18 @@ bool CtrPlatform_Init(void);
 /* Start of a frame: services the system and reads input. False when the
  * application should exit (HOME menu close, power off). */
 bool CtrPlatform_BeginFrame(void);
-/* The GBA picture of this frame: 240x160 pixels, row by row, in the GBA's
- * 15-bit colour (red in bits 0-4, green 5-9, blue 10-14; bit 15 ignored).
- * Copied to the top screen before CtrPlatform_EndFrame presents it. */
+/* The top screen's next picture, presented by CtrPlatform_EndFrame: RGB565,
+ * columns from left to right, each from the bottom up. NULL if there is none. */
+#define CTR_TOP_WIDTH  400
+#define CTR_TOP_HEIGHT 240
+uint16_t *CtrPlatform_TopPicture(void);
+/* Fills it with the GBA picture of this frame, one and a half times its size:
+ * 240x160 pixels, row by row, in the GBA's 15-bit colour (red in bits 0-4, green
+ * 5-9, blue 10-14; bit 15 ignored), with `margin` pixels more on both sides of
+ * each row. */
 #define CTR_GBA_WIDTH  240
 #define CTR_GBA_HEIGHT 160
-void CtrPlatform_DrawGbaFrame(const uint16_t *pixels);
+void CtrPlatform_DrawGbaFrame(const uint16_t *pixels, int margin);
 /* Whether there is time to draw this frame. The game steps 60 times a second
  * whatever the picture costs: when a frame ran over, the next ones are stepped
  * without being drawn until the game has caught up with the console. */

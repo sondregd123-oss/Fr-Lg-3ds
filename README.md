@@ -5,8 +5,9 @@ A native Nintendo 3DS port of Pokémon FireRed, built on the
 adapted from [Emerald 3DS](https://github.com/ZallaxDev/emerald-3ds) by Zallax
 and contributors.
 
-**Status:** the game runs on the top screen at the GBA's own resolution, with
-buttons, sound and saving, and the bottom screen is a touch menu in the style
+**Status:** the game runs with buttons, sound and saving. The world fills the
+whole 400x240 top screen, where the GBA shows 240x160 of it; battles and menus are
+shown one and a half times their size. The bottom screen is a touch menu in the style
 of Emerald 3DS, in battles too. See `3ds_port/README.md` for what works and what does
 not.
 

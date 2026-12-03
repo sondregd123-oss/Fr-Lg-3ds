@@ -32,7 +32,7 @@ enum
 
 /* Tiles hang over both ends of the line by up to seven pixels. */
 #define PAD 8
-#define BUFFER (PAD + PPU_WIDTH + PAD)
+#define BUFFER (PAD + PPU_MAX_WIDTH + PAD)
 
 struct Sprite
 {
@@ -40,6 +40,10 @@ struct Sprite
     uint8_t width, height;        /* of the picture */
     uint8_t boxWidth, boxHeight;  /* on screen: doubled for double-size affine */
 };
+
+/* Pixels drawn left and right of the GBA's, and the line with them. Everywhere
+ * below x counts from the first pixel drawn. */
+static int sMargin, sWidth = PPU_WIDTH;
 
 static struct Sprite sSprites[128];
 static int sSpriteCount;
@@ -58,6 +62,12 @@ static uint32_t Read32(const volatile uint16_t *io, int index)
 static int32_t SignExtend28(uint32_t value)
 {
     return (int32_t)(value << 4) >> 4;
+}
+
+void Ppu_SetMargin(int margin)
+{
+    sMargin = margin;
+    sWidth = PPU_WIDTH + 2 * margin;
 }
 
 void Ppu_BeginFrame(const struct PpuMemory *mem)
@@ -106,7 +116,7 @@ void Ppu_BeginFrame(const struct PpuMemory *mem)
 static void DrawTextBg(const struct PpuMemory *mem, int bg, unsigned cnt, int line, uint16_t *dst)
 {
     const uint16_t *pal = mem->palette;
-    unsigned hofs = mem->io[IO_BG0HOFS + bg * 2] & 0x1FF;
+    unsigned hofs = (mem->io[IO_BG0HOFS + bg * 2] - sMargin) & 0x1FF;
     unsigned y = (line + mem->io[IO_BG0HOFS + 1 + bg * 2]) & 0x1FF;
     unsigned size = cnt >> 14;
     uint32_t charBase = ((cnt >> 2) & 3) * 0x4000;
@@ -120,7 +130,7 @@ static void DrawTextBg(const struct PpuMemory *mem, int bg, unsigned cnt, int li
     rows[0] = (const uint16_t *)(mem->vram + (mapBase & 0xFFFF));
     rows[1] = (size & 1) ? (const uint16_t *)(mem->vram + ((mapBase + 0x800) & 0xFFFF)) : rows[0];
 
-    for (int x = -(int)(hofs & 7); x < PPU_WIDTH; x += 8, column++)
+    for (int x = -(int)(hofs & 7); x < sWidth; x += 8, column++)
     {
         unsigned entry = rows[(column >> 5) & 1][column & 31];
         unsigned row = (entry & 0x800) ? 7 - fineY : fineY;
@@ -174,14 +184,14 @@ static void DrawAffineBg(const struct PpuMemory *mem, int bg, unsigned cnt, uint
 {
     const volatile uint16_t *params = mem->io + IO_BG2PA + (bg - 2) * 8;
     int32_t pa = (int16_t)params[0], pc = (int16_t)params[2];
-    int32_t x = sRefX[bg - 2], y = sRefY[bg - 2];
+    int32_t x = sRefX[bg - 2] - sMargin * pa, y = sRefY[bg - 2] - sMargin * pc;
     unsigned shift = 7 + (cnt >> 14);
     unsigned mask = (1u << shift) - 1;
     const uint8_t *map = mem->vram + ((cnt >> 8) & 0x1F) * 0x800;
     const uint8_t *tiles = mem->vram + ((cnt >> 2) & 3) * 0x4000;
     bool wrap = cnt & 0x2000;
 
-    for (int i = 0; i < PPU_WIDTH; i++, x += pa, y += pc)
+    for (int i = 0; i < sWidth; i++, x += pa, y += pc)
     {
         unsigned tx = x >> 8, ty = y >> 8;
         uint32_t mapAt, at;
@@ -227,7 +237,7 @@ static void DrawBgAlone(const struct PpuMemory *mem, int bg, unsigned cnt, int l
     DrawBg(mem, bg, cnt, line - line % stepY, affine, buf + PAD);
     if (stepX > 1)
     {
-        for (int x = 0; x < PPU_WIDTH; x++)
+        for (int x = 0; x < sWidth; x++)
             buf[PAD + x] = buf[PAD + x - x % stepX];
     }
 }
@@ -272,7 +282,8 @@ static void DrawSprite(const struct PpuMemory *mem, const struct Sprite *s, int 
 
     if (left >= 256)
         left -= 512;
-    if (left >= PPU_WIDTH || left + s->boxWidth <= 0)
+    left += sMargin;
+    if (left >= sWidth || left + s->boxWidth <= 0)
         return;
     if (mode != 2)
     {
@@ -296,7 +307,7 @@ static void DrawSprite(const struct PpuMemory *mem, const struct Sprite *s, int 
             uint32_t at = ((base + (from << is8bpp)) & 0x3FF) * 32;
             int x = left + column * 8;
 
-            if (x <= -8 || x >= PPU_WIDTH)
+            if (x <= -8 || x >= sWidth)
                 continue;
             x += PAD;
             if (is8bpp)
@@ -358,7 +369,7 @@ static void DrawSprite(const struct PpuMemory *mem, const struct Sprite *s, int 
             int tx, ty;
             unsigned pixel, at;
 
-            if (x < 0 || x >= PPU_WIDTH)
+            if (x < 0 || x >= sWidth)
                 continue;
             dx = i - x % stepX;
             if (dx < 0)
@@ -410,9 +421,10 @@ static void FillWindow(const struct PpuMemory *mem, int window, int line, unsign
     /* A window whose end comes before its start wraps round the screen. */
     if (top <= bottom ? (line < top || line >= bottom) : (line < top && line >= bottom))
         return;
-    if (right > PPU_WIDTH)
-        right = PPU_WIDTH;
-    if (left <= (int)(h & 0xFF))
+    /* The GBA's edges are the line's. */
+    left = left == 0 ? 0 : left >= PPU_WIDTH ? sWidth : left + sMargin;
+    right = right == 0 ? 0 : right >= PPU_WIDTH ? sWidth : right + sMargin;
+    if (h >> 8 <= (h & 0xFF))
     {
         if (left < right)
             memset(mask + left, layers, right - left);
@@ -420,8 +432,8 @@ static void FillWindow(const struct PpuMemory *mem, int window, int line, unsign
     else
     {
         memset(mask, layers, right);
-        if (left < PPU_WIDTH)
-            memset(mask + left, layers, PPU_WIDTH - left);
+        if (left < sWidth)
+            memset(mask + left, layers, sWidth - left);
     }
 }
 
@@ -480,7 +492,7 @@ static bool SameAcross(const uint8_t *mask)
 {
     uint32_t first = mask[0] * 0x01010101u, differ = 0;
 
-    for (int x = 0; x < PPU_WIDTH; x += 4)
+    for (int x = 0; x < sWidth; x += 4)
         differ |= *(const uint32_t *)(mask + x) ^ first;
     return differ == 0;
 }
@@ -488,9 +500,9 @@ static bool SameAcross(const uint8_t *mask)
 void Ppu_DrawLine(const struct PpuMemory *mem, int line, uint16_t *out)
 {
     static uint16_t sLine[BUFFER], sBg[BUFFER];
-    static uint8_t sMask[PPU_WIDTH] __attribute__((aligned(4)));
+    static uint8_t sMask[PPU_MAX_WIDTH] __attribute__((aligned(4)));
     static struct ObjLine sObj;
-    static uint32_t sTop[PPU_WIDTH], sSecond[PPU_WIDTH];
+    static uint32_t sTop[PPU_MAX_WIDTH], sSecond[PPU_MAX_WIDTH];
     const volatile uint16_t *io = mem->io;
     unsigned dispcnt = io[IO_DISPCNT], mode = dispcnt & 7;
     unsigned bldcnt = io[IO_BLDCNT], effect = (bldcnt >> 6) & 3;
@@ -533,7 +545,7 @@ void Ppu_DrawLine(const struct PpuMemory *mem, int line, uint16_t *out)
 
     if (dispcnt & 0x80)   /* forced blank: white */
     {
-        for (int x = 0; x < PPU_WIDTH; x++)
+        for (int x = 0; x < sWidth; x++)
             out[x] = 0x7FFF;
         goto step;
     }
@@ -551,7 +563,7 @@ void Ppu_DrawLine(const struct PpuMemory *mem, int line, uint16_t *out)
         memset(sMask, winout & 0x3F, sizeof(sMask));
         if ((dispcnt & 0x8000) && objects && sHasObjWindow)
         {
-            for (int x = 0; x < PPU_WIDTH; x++)
+            for (int x = 0; x < sWidth; x++)
                 if (sObj.window[PAD + x])
                     sMask[x] = (winout >> 8) & 0x3F;
         }
@@ -577,7 +589,7 @@ void Ppu_DrawLine(const struct PpuMemory *mem, int line, uint16_t *out)
         /* Blending: keep the two topmost cells of each pixel. */
         unsigned eva = Coefficient(io[IO_BLDALPHA]), evb = Coefficient(io[IO_BLDALPHA] >> 8);
 
-        for (int x = 0; x < PPU_WIDTH; x++)
+        for (int x = 0; x < sWidth; x++)
         {
             sTop[x] = CELL(backdrop, LAYER_BD);
             sSecond[x] = 0;   /* nothing is under the backdrop */
@@ -589,7 +601,7 @@ void Ppu_DrawLine(const struct PpuMemory *mem, int line, uint16_t *out)
                 if (!(enabled & (1 << bg)) || (cnt[bg] & 3) != (unsigned)prio)
                     continue;
                 DrawBgAlone(mem, bg, cnt[bg], line, affine & (1 << bg), sBg);
-                for (int x = 0; x < PPU_WIDTH; x++)
+                for (int x = 0; x < sWidth; x++)
                 {
                     unsigned color = sBg[PAD + x];
 
@@ -602,7 +614,7 @@ void Ppu_DrawLine(const struct PpuMemory *mem, int line, uint16_t *out)
             }
             if (objects && (sObj.priorities & (1 << prio)))
             {
-                for (int x = 0; x < PPU_WIDTH; x++)
+                for (int x = 0; x < sWidth; x++)
                 {
                     unsigned color = sObj.color[PAD + x];
 
@@ -615,7 +627,7 @@ void Ppu_DrawLine(const struct PpuMemory *mem, int line, uint16_t *out)
                 }
             }
         }
-        for (int x = 0; x < PPU_WIDTH; x++)
+        for (int x = 0; x < sWidth; x++)
         {
             uint16_t color = (uint16_t)sTop[x];
             unsigned layer = CELL_LAYER(sTop[x]);
@@ -648,14 +660,14 @@ void Ppu_DrawLine(const struct PpuMemory *mem, int line, uint16_t *out)
         {
             if (shaded & LAYER_BD)
                 backdrop = Shade(backdrop, effect, evy);
-            for (int x = 0; x < PPU_WIDTH; x++)
+            for (int x = 0; x < sWidth; x++)
                 dst[x] = backdrop;
         }
         else
         {
             uint16_t shade = Shade(backdrop, effect, evy);
 
-            for (int x = 0; x < PPU_WIDTH; x++)
+            for (int x = 0; x < sWidth; x++)
                 dst[x] = (sMask[x] & WIN_EFFECTS) ? shade : backdrop;
         }
         for (int prio = 3; prio >= 0; prio--)
@@ -672,7 +684,7 @@ void Ppu_DrawLine(const struct PpuMemory *mem, int line, uint16_t *out)
                     continue;
                 }
                 DrawBgAlone(mem, bg, cnt[bg], line, affine & bit, sBg);
-                for (int x = 0; x < PPU_WIDTH; x++)
+                for (int x = 0; x < sWidth; x++)
                 {
                     uint16_t color = sBg[PAD + x];
 
@@ -685,7 +697,7 @@ void Ppu_DrawLine(const struct PpuMemory *mem, int line, uint16_t *out)
             }
             if (objects && (sObj.priorities & (1 << prio)))
             {
-                for (int x = 0; x < PPU_WIDTH; x++)
+                for (int x = 0; x < sWidth; x++)
                 {
                     uint16_t color = sObj.color[PAD + x];
 
@@ -698,7 +710,7 @@ void Ppu_DrawLine(const struct PpuMemory *mem, int line, uint16_t *out)
                 }
             }
         }
-        memcpy(out, dst, PPU_WIDTH * sizeof(*out));
+        memcpy(out, dst, sWidth * sizeof(*out));
     }
 
 step:

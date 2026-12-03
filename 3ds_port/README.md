@@ -17,11 +17,13 @@ joined by the plain C calls in `include/3ds_platform.h`.
 | `compat/port_audio_protocol.h` | how m4a.c describes song commands to the backend |
 | `compat/port_log.h` | `PORT_LOG` for game units |
 | `compat/port_touch.h` | where the game takes up what was tapped on the bottom screen |
+| `compat/port_wide.h` | where the game tells the wide field view what it draws |
 | `src/main_3ds.c` | native: entry point, console, RomFS, the top screen, frame pacing, buttons |
 | `src/3ds_fault.c`, `include/3ds_fault.h` | native: lets a null access do nothing, as on the GBA (see below) |
 | `src/3ds_audio.c` | native: the mixer's frames to NDSP |
 | `src/3ds_game_bridge.c` | bridge: the emulated GBA's registers and BIOS gaps, the frame boundary (`VBlankIntrWait`), soft reset, entry into `AgbMain` |
 | `src/3ds_ppu.c`, `include/3ds_ppu.h` | the GBA picture, line by line, in software |
+| `src/3ds_wide.c`, `include/3ds_wide.h` | bridge: the world on the whole top screen (see below) |
 | `src/3ds_bottom.c`, `include/3ds_bottom.h` | bridge: the touch menu on the bottom screen (see below) |
 | `src/3ds_bottom_plate.inc`, `src/3ds_bottom_art.h`, `src/3ds_bottom_backdrop.bin` | its buttons, icons and backdrop, from Emerald 3DS |
 | `src/3ds_bottom_battle.inc`, `src/3ds_bottom_battle_art.bin`, `src/3ds_bottom_battle_backdrop.bin` | the battle's buttons, their pictures and their backdrop, from Emerald 3DS |
@@ -39,11 +41,23 @@ joined by the plain C calls in `include/3ds_platform.h`.
 `AgbMain` keeps its own loop. Every `VBlankIntrWait` is the frame boundary:
 the bridge draws the 160 lines, running the H-blank and V-count interrupts and
 the H-blank DMA between them, then runs the game's VBlank handler as the GBA
-would. The native side puts the picture on the top screen at the GBA's own
-size, 240x160 in the middle of 400x240, waits for the console's VBlank and reads
-the buttons into `REG_KEYINPUT`. When the console is too slow for 60 pictures a
+would. The native side puts the picture on the top screen at one and a half
+times its size, 360x240 with its edges carried on to the sides, waits for the
+console's VBlank and reads the buttons into `REG_KEYINPUT`. A battle is drawn 268
+pixels wide, so that its picture goes on there. When the console is too slow for 60 pictures a
 second, pictures are skipped (three in a row at most) and the game keeps its
 speed.
+
+## The wide field
+
+In the world there is no GBA picture: `src/3ds_wide.c` draws 400x240 pixels of it
+at their own size, the GBA's 240x160 in the middle. The ground is a picture of the
+maps around the player, neighbours included, kept up to date as the game draws its
+own (`patches/pokefirered/0008-wide-view.patch`). Sprites come from their whole
+coordinates, and the game's text windows move to the bottom or the corner they
+belong to. People appear as far as the screen goes; the game has room for sixteen,
+and those the GBA would show come first. Battle transitions cover the whole screen.
+Beyond the walls of a small room there is nothing, so that stays black.
 
 ## Struct layout
 

@@ -1,8 +1,9 @@
 /*
  * Native entry point and platform services (libctru).
  *
- * The top screen shows the GBA picture at its own size, 240x160, centred with
- * a black border and written straight into the framebuffer. The bottom
+ * The top screen shows the world pixel for pixel (3ds_wide.c), and the game's
+ * other screens one and a half times their size, written straight into the
+ * framebuffer. The bottom
  * screen shows the touch menu (3ds_bottom.c), or the text console with the log
  * and a frame counter. Frames are paced by the console's VBlank, and the
  * buttons and the touch screen are read for the game.
@@ -33,18 +34,8 @@ unsigned char g_PortLogActive = 1;
 static bool sRomfs;
 
 /* ── Top screen ───────────────────────────────────────────────────────────── */
-#define TOP_WIDTH  400
-#define TOP_HEIGHT 240
-/* One GBA pixel is one screen pixel, so the picture has black margins of 80
- * pixels left and right and 40 above and below. */
-#define VIEW_LEFT  ((TOP_WIDTH - CTR_GBA_WIDTH) / 2)
-#define VIEW_TOP   ((TOP_HEIGHT - CTR_GBA_HEIGHT) / 2)
-
 /* GBA BGR555 to the framebuffer's RGB565, for every 15-bit colour. */
 static u16 sColor565[0x8000];
-/* How many of the two top framebuffers have had their black margins drawn:
- * the picture never touches the margins, so each is cleared once. */
-static u32 sMarginsCleared;
 
 static void InitTopScreen(void)
 {
@@ -58,31 +49,66 @@ static void InitTopScreen(void)
     gfxSetDoubleBuffering(GFX_TOP, true);
 }
 
-void CtrPlatform_DrawGbaFrame(const uint16_t *pixels)
+uint16_t *CtrPlatform_TopPicture(void)
 {
     u16 width, height;
-    /* The framebuffer is the screen turned 90 degrees: 240 pixels per column,
-     * columns left to right, each column from the bottom of the screen up. */
     u16 *fb = (u16 *)gfxGetFramebuffer(GFX_TOP, GFX_LEFT, &width, &height);
 
-    if (fb == NULL || width != TOP_HEIGHT || height != TOP_WIDTH)
-        return;
-    if (sMarginsCleared < 2)
-    {
-        memset(fb, 0, TOP_WIDTH * TOP_HEIGHT * sizeof(u16));
-        sMarginsCleared++;
-    }
-    for (u32 sx = 0; sx < CTR_GBA_WIDTH; sx++)
-    {
-        /* Screen row 0 is the last entry of the column. */
-        u16 *out = fb + (VIEW_LEFT + sx) * TOP_HEIGHT + TOP_HEIGHT - 1 - VIEW_TOP;
-        const uint16_t *source = pixels + sx;
+    return width == CTR_TOP_HEIGHT && height == CTR_TOP_WIDTH ? fb : NULL;
+}
 
-        for (u32 sy = 0; sy < CTR_GBA_HEIGHT; sy++)
+/* Halfway between two colours. */
+static u16 Middle(u16 a, u16 b)
+{
+    return (a & b) + (((a ^ b) & 0xF7DE) >> 1);
+}
+
+/* A column of the GBA's picture as one of the screen's: of each two pixels, one,
+ * the middle and the other. */
+static void ScaleColumn(const uint16_t *source, int rowLength, u16 *out)
+{
+    out += CTR_TOP_HEIGHT;
+    for (u32 y = 0; y < CTR_GBA_HEIGHT; y += 2, source += rowLength * 2)
+    {
+        u16 a = sColor565[source[0] & 0x7FFF], b = sColor565[source[rowLength] & 0x7FFF];
+
+        *--out = a;
+        *--out = Middle(a, b);
+        *--out = b;
+    }
+}
+
+/* One and a half times its size the GBA's picture is as high as the screen and
+ * leaves 20 pixels on each side. They show the margins, or if there are none, the
+ * outermost columns go on. */
+void CtrPlatform_DrawGbaFrame(const uint16_t *pixels, int margin)
+{
+    u16 *fb = CtrPlatform_TopPicture();
+    int rowLength = CTR_GBA_WIDTH + 2 * margin;
+    int left = (CTR_TOP_WIDTH - rowLength * 3 / 2) / 2, right = left + rowLength * 3 / 2;
+
+    if (fb == NULL)
+        return;
+    for (int x = 0; x < rowLength; x += 2)
+    {
+        u16 columns[3][CTR_TOP_HEIGHT];
+
+        ScaleColumn(pixels + x, rowLength, columns[0]);
+        ScaleColumn(pixels + x + 1, rowLength, columns[2]);
+        for (u32 y = 0; y < CTR_TOP_HEIGHT; y++)
+            columns[1][y] = Middle(columns[0][y], columns[2][y]);
+        for (int i = 0; i < 3; i++)
         {
-            *out-- = sColor565[*source & 0x7FFF];
-            source += CTR_GBA_WIDTH;
+            int at = left + x / 2 * 3 + i;
+
+            if (at >= 0 && at < CTR_TOP_WIDTH)
+                memcpy(fb + at * CTR_TOP_HEIGHT, columns[i], sizeof(columns[i]));
         }
+    }
+    for (int x = 0; x < left; x++)
+    {
+        memcpy(fb + x * CTR_TOP_HEIGHT, fb + left * CTR_TOP_HEIGHT, CTR_TOP_HEIGHT * sizeof(*fb));
+        memcpy(fb + (right + x) * CTR_TOP_HEIGHT, fb + (right - 1) * CTR_TOP_HEIGHT, CTR_TOP_HEIGHT * sizeof(*fb));
     }
 }
 
