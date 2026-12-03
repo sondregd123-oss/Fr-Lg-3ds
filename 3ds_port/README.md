@@ -105,7 +105,8 @@ from what Emerald 3DS's `scripts/gen_battle_art.py` writes.
 
 OPTION > EXTRAS and OPTION > CHEATS. All are off until changed, and then the game
 is the GBA's. They are kept in `sdmc:/3ds/pokefirered/settings.txt`, apart from the
-save, and what they change in the game is `patches/pokefirered/0009-optional-settings.patch`.
+save, and what they change in the game is `patches/pokefirered/0009-optional-settings.patch`
+and `0010-more-optional-settings.patch`.
 
 - DAY / NIGHT: the light outdoors, by the console's clock (AUTO) or always the same.
   CLOCK SPEED makes AUTO's day shorter: at 60X it takes 24 minutes. Text, rooms,
@@ -115,7 +116,21 @@ save, and what they change in the game is `patches/pokefirered/0009-optional-set
   Smash, Strength, Surf, Waterfall; not Fly and Flash, which are used from the party
   screen), REPEL PROMPT, INFINITE TMS, EXP FOR CATCHING, PARTY EXP SHARE, TRADE EVO
   LV. 40 (while holding the item, if the trade takes one).
-- Cheats: WILD ENCOUNTERS, SHINY ODDS, ALWAYS CATCH, INFINITE MONEY.
+- VISIBLE WILD: wild Pokémon wander in the grass, in caves and on water as their
+  party icons, and touching one starts the battle with it, instead of meeting them at
+  random. Shiny ones sparkle. Without the SILPH SCOPE the tower's are question marks.
+- IVS AND EVS: A on the summary's skills page shows the IVs, the EVs and the stats.
+- PHYS/SPEC SPLIT: whether a move is physical or special goes by the move, as from
+  Generation IV on, and the battle's buttons and the summary say which. The opponent's
+  habits still go by the type (what it reckons as damage does not), and battles with
+  another player don't use it.
+- AREA WILD LIST: tapping the map's title lists the area's wild Pokémon with their
+  levels and chances, those not seen yet as ???; tapping the list turns the page.
+  REPEL STEPS: how many are left, in the title.
+- Cheats: WILD ENCOUNTERS, SHINY ODDS, ALWAYS CATCH, INFINITE MONEY, FAST EGGS,
+  INSTANT VICTORY (every opponent faints at once, so nothing can be caught; not in the
+  Safari Zone and against ghosts), any item into the bag, healing the party, filling the
+  Pokédex.
 
 ## Saving
 

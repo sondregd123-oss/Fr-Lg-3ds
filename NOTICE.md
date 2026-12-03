@@ -21,8 +21,10 @@ from Emerald 3DS. Each keeps its own terms; `LICENSE-PORT.md`
   `upstream.lock`, CC BY-NC-SA 4.0. The port's structure (game/native
   translation units, the PORT_BRIDGE boundary, the bootstrap and patch
   layout), the idea of a field view that fills the top screen, the optional settings
-  (`patches/pokefirered/0009-optional-settings.patch`, with the colours of day and
-  night), and the code of the files that say so in their header are adapted
+  (`patches/pokefirered/0009-optional-settings.patch` and
+  `0010-more-optional-settings.patch`, with the colours of day and night and the list
+  of wild Pokémon), the moves' categories (`3ds_port/src/3ds_move_categories.inc`, its
+  `src/data/move_categories.h`, after the move data of PokeAPI, https://pokeapi.co), and the code of the files that say so in their header are adapted
   from it. Changes: retargeted from pokeemerald to pokefirered; features this
   port does not use (languages, voxel overworld, data pack) removed. The
   bottom screen's design, its icons (`3ds_port/src/3ds_bottom_art.h`) and its

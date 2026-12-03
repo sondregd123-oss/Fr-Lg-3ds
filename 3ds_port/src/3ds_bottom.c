@@ -68,6 +68,7 @@
 #include "task.h"
 #include "text.h"
 #include "util.h"
+#include "wild_encounter.h"
 #include "constants/battle_script_commands.h"
 #include "constants/items.h"
 #include "constants/moves.h"
@@ -326,6 +327,7 @@ static const u8 *Ascii(const char *text)
             case '?': out[i] = CHAR_QUESTION_MARK; break;
             case '$': out[i] = CHAR_CURRENCY; break;
             case '*': out[i] = CHAR_MULT_SIGN; break;
+            case '%': out[i] = CHAR_PERCENT; break;
             case '^': out[i] = CHAR_LV; break;
             default:  out[i] = CHAR_SPACE; break;
             }
@@ -469,6 +471,9 @@ static void TextRight(int right, int y, const u8 *text, int font, const Style *s
 #define MAP_X    ((SCREEN_W - MAP_W) / 2)
 #define MAP_Y    WINDOW_Y
 
+/* The most groups that a tab of the options has. */
+#define OPTION_GROUPS 3
+
 enum { PAGE_MAP, PAGE_POKEDEX, PAGE_PARTY, PAGE_BAG, PAGE_CARD, PAGE_SAVE, PAGE_OPTION, PAGE_COUNT };
 
 /* What a finger can be on. */
@@ -486,9 +491,11 @@ enum
     SPOT_POCKET_BACK,
     SPOT_POCKET_NEXT,
     SPOT_LOG,
+    SPOT_TITLE,                             /* between the map and the wild list */
+    SPOT_WILD,                              /* the next page of the list */
     SPOT_TAB,                               /* + tab of the options */
     SPOT_GROUP = SPOT_TAB + 4,              /* + place in the tab */
-    SPOT_MON = SPOT_GROUP + 2,              /* + party slot */
+    SPOT_MON = SPOT_GROUP + OPTION_GROUPS,              /* + party slot */
     SPOT_OPTION = SPOT_MON + PARTY_SIZE,    /* + row */
     SPOT_ACTION = SPOT_OPTION + 8,          /* + FIGHT, BAG, POKeMON, RUN */
     SPOT_BALL = SPOT_ACTION + 4,            /* throws the ball shown */
@@ -502,6 +509,14 @@ enum
 };
 
 #define MAX_ITEMS 64
+
+/* A species of the area's wild list. */
+#define WILD_ROWS 6
+struct WildShown
+{
+    u16 species;
+    u8 min, max, percent, seen;
+};
 
 struct MonShown
 {
@@ -557,6 +572,9 @@ struct Shown
     u8 mapX, mapY;           /* the player, in the map's squares */
     s16 viewX, viewY;        /* top left of the enlarged view */
     u16 mapSection;          /* whose name is shown */
+    u8 wild, wildPage, wildPages, wildMethod, wildCount;
+    u16 repel;               /* steps left */
+    struct WildShown wildRows[WILD_ROWS];
 
     u16 trainerId, seen, caught, hours;
     u8 minutes, badges, gender, place;
@@ -1035,6 +1053,129 @@ static void TapMap(int x, int y)
     sNow.mapSection = sNow.picked ? section : gMapHeader.regionMapSectionId;
 }
 
+/* ── The area's wild Pokemon ──────────────────────────────────────────────── */
+
+static const u8 *Number(const char *format, unsigned a, unsigned b);
+
+/* What can be met how, and the chance of each place in the game's tables
+ * (ENCOUNTER_CHANCE_..., which add up to the place's). */
+enum { WILD_GRASS, WILD_SURF, WILD_ROCKS, WILD_OLD_ROD, WILD_GOOD_ROD, WILD_SUPER_ROD, WILD_METHODS };
+static const struct { const char *name; u8 first, count, percent[12]; } sWildMethods[WILD_METHODS] = {
+    { "GRASS OR CAVE", 0, 12, { 20, 20, 10, 10, 10, 10, 5, 5, 4, 4, 1, 1 } },
+    { "SURFING", 0, 5, { 60, 30, 5, 4, 1 } },
+    { "ROCK SMASH", 0, 5, { 60, 30, 5, 4, 1 } },
+    { "OLD ROD", 0, 2, { 70, 30 } },
+    { "GOOD ROD", 2, 3, { 60, 20, 20 } },
+    { "SUPER ROD", 5, 5, { 40, 40, 15, 4, 1 } },
+};
+
+/* The species of one method, the likeliest first. */
+static int WildSpecies(const struct WildPokemonHeader *header, int method, struct WildShown *rows)
+{
+    const struct WildPokemonInfo *info = method == WILD_GRASS ? header->landMonsInfo : method == WILD_SURF ? header->waterMonsInfo
+                                       : method == WILD_ROCKS ? header->rockSmashMonsInfo : header->fishingMonsInfo;
+    int count = 0;
+
+    for (int i = 0; info != NULL && i < sWildMethods[method].count; i++)
+    {
+        const struct WildPokemon *wild = &info->wildPokemon[sWildMethods[method].first + i];
+        int low = min(wild->minLevel, wild->maxLevel), high = max(wild->minLevel, wild->maxLevel), at = 0;
+        struct WildShown row;
+
+        while (at < count && rows[at].species != wild->species)
+            at++;
+        if (at == count)
+        {
+            rows[count++] = (struct WildShown){ .species = wild->species, .min = low, .max = high };
+            rows[at].seen = GetSetPokedexFlag(SpeciesToNationalPokedexNum(wild->species), FLAG_GET_SEEN) != 0;
+        }
+        rows[at].min = min(rows[at].min, low);
+        rows[at].max = max(rows[at].max, high);
+        rows[at].percent += sWildMethods[method].percent[i];
+        for (row = rows[at]; at > 0 && rows[at - 1].percent < row.percent; at--)
+            rows[at] = rows[at - 1];
+        rows[at] = row;
+    }
+    return count;
+}
+
+static void GatherWild(void)
+{
+    struct WildShown rows[12];
+    int header, pages = 0;
+
+    sNow.repel = Port_Extra(EXTRA_REPEL_STEPS) ? VarGet(VAR_REPEL_STEP_COUNT) : 0;
+    if (!Port_Extra(EXTRA_WILD_LIST))
+        sNow.wild = FALSE;
+    if (!sNow.wild)
+        return;
+    header = Port_WildHeader();
+    for (int pass = 0; pass < 2; pass++)
+    {
+        int wanted = sNow.wildPage;
+
+        /* First how many pages there are, then the one that is shown. */
+        if (pass == 1 && wanted >= pages)
+            wanted = sNow.wildPage = 0;
+        sNow.wildPages = pages;
+        sNow.wildCount = 0;
+        pages = 0;
+        memset(sNow.wildRows, 0, sizeof(sNow.wildRows));
+        for (int i = 0; i < WILD_METHODS && header != 0xFFFF; i++)
+        {
+            int count = WildSpecies(&gWildMonHeaders[header], i, rows);
+
+            for (int first = 0; first < count; first += WILD_ROWS)
+                if (pages++ == wanted)
+                {
+                    sNow.wildMethod = i;
+                    sNow.wildCount = min(count - first, WILD_ROWS);
+                    memcpy(sNow.wildRows, rows + first, sNow.wildCount * sizeof(rows[0]));
+                }
+        }
+    }
+}
+
+#define WILD_X     (MAP_X - 2)
+#define WILD_W     (MAP_W + 4)
+#define WILD_ROW_Y (AREA_Y + 26)
+#define WILD_ROW_H 22
+
+static void DrawWild(void)
+{
+    int oy = Plate(WILD_X, AREA_Y, WILD_W, AREA_H, sCream, PLATE_STATE_NORMAL);
+
+    if (sNow.wildPages == 0)
+    {
+        TextIn(Ascii("No wild POK~MON here."), WILD_X, oy, WILD_W, AREA_H, FONT_NORMAL, 'c', &sGrey, 6);
+        return;
+    }
+    oy = Plate(WILD_X + 4, AREA_Y + 4, WILD_W - 8, 18, sEmerald, sNow.pressed == SPOT_WILD ? PLATE_STATE_PRESSED : PLATE_STATE_NORMAL);
+    TextIn(Ascii(sWildMethods[sNow.wildMethod].name), WILD_X + 4, oy, WILD_W - 8, 18, FONT_SMALL, 'l', &sWhite, 6);
+    TextRight(WILD_X + WILD_W - 12, oy + 3, Number("%u/%u", sNow.wildPage + 1, sNow.wildPages), FONT_SMALL, &sWhite);
+    for (int i = 0; i < sNow.wildCount; i++)
+    {
+        const struct WildShown *row = &sNow.wildRows[i];
+        int y = WILD_ROW_Y + i * WILD_ROW_H;
+
+        if (i > 0)
+            Fill(WILD_X + 8, y, WILD_W - 16, 1, RULE);
+        if (row->seen)
+        {
+            /* The body of the icon fills the row. */
+            ClipTo(WILD_X + 6, y, 32, WILD_ROW_H);
+            DrawIcon(GetMonIconPtr(row->species, 0, 0), 4, gMonIconPalettes[gMonIconPaletteIndices[row->species]],
+                     WILD_X + 22, y + WILD_ROW_H / 2 - 2, false);
+            ClipOff();
+        }
+        TextIn(row->seen ? gSpeciesNames[row->species] : Ascii("???"), WILD_X + 42, y, 100, WILD_ROW_H, FONT_NORMAL, 'l',
+               row->seen ? &sInk : &sGrey, 0);
+        TextIn(row->min == row->max ? Number("Lv%u", row->min, 0) : Number("Lv%u-%u", row->min, row->max), WILD_X + 140, y, 64,
+               WILD_ROW_H, FONT_NORMAL, 'l', &sInk, 0);
+        TextIn(Number("%u%%", row->percent, 0), WILD_X + 200, y, WILD_W - 210, WILD_ROW_H, FONT_NORMAL, 'r', &sGreen, 0);
+    }
+}
+
 /* ── Trainer card ─────────────────────────────────────────────────────────── */
 
 static void GatherTrainer(void)
@@ -1205,7 +1346,10 @@ static const struct { const char *name; u8 tab, count, rows[OPTION_ROWS]; } sOpt
     { "SCENE", 1, 2, { OPT_SCENE, OPT_STYLE } },
     { "WORLD", 2, 5, { EXTRA(DAY_NIGHT), EXTRA(CLOCK_SPEED), EXTRA(RUN_INDOORS), EXTRA(FIELD_HMS), EXTRA(REPEL_PROMPT) } },
     { "PLAY", 2, 5, { EXTRA(SPEED), EXTRA(INFINITE_TMS), EXTRA(EXP_CATCH), EXTRA(EXP_SHARE), EXTRA(TRADE_EVO) } },
-    { "CHEATS", 3, 4, { EXTRA(ENCOUNTER_RATE), EXTRA(SHINY_ODDS), EXTRA(ALWAYS_CATCH), EXTRA(INFINITE_MONEY) } },
+    { "POK~MON", 2, 5, { EXTRA(VISIBLE_WILD), EXTRA(WILD_LIST), EXTRA(REPEL_STEPS), EXTRA(IVS_EVS), EXTRA(MOVE_SPLIT) } },
+    { "WILD", 3, 4, { EXTRA(ENCOUNTER_RATE), EXTRA(SHINY_ODDS), EXTRA(ALWAYS_CATCH), EXTRA(INSTANT_VICTORY) } },
+    { "ITEMS", 3, 5, { EXTRA(GIVE_POCKET), EXTRA(GIVE_ITEM), EXTRA(GIVE_COUNT), EXTRA(GIVE), EXTRA(INFINITE_MONEY) } },
+    { "MORE", 3, 5, { EXTRA(HEAL), EXTRA(FAST_EGGS), EXTRA(DEX_KANTO), EXTRA(DEX_NATIONAL), EXTRA(DEX_FULL) } },
 };
 #define OPTION_TABS   4
 #define OPTION_TAB_W  ((AREA_W - 2 * (OPTION_TABS - 1)) / OPTION_TABS)
@@ -1266,11 +1410,19 @@ static const u8 *OptionValue(int option)
 
     if (option == OPT_LOG)
         return Ascii("SHOW");
+    if (option == EXTRA(GIVE_ITEM))
+        return Extras_ItemName();
     if (option >= OPT_EXTRA)
         return Ascii(Extras_Value(option - OPT_EXTRA));
     if (option == OPT_FRAME)
         return Number("TYPE%u", sNow.options[option] + 1, 0);
     return Ascii(values[option][sNow.options[option] % sOptionValues[option]]);
+}
+
+/* Whether a row is a button, and not a choice. */
+static bool OptionIsButton(int option)
+{
+    return option == OPT_LOG || (option >= OPT_EXTRA && Extras_IsAction(option - OPT_EXTRA));
 }
 
 /* Whether a row is OFF | ON, and then which. */
@@ -1289,7 +1441,7 @@ static int OptionLeft(int option)
 {
     if (OptionIsSwitch(option))
         return OPTION_RIGHT - 2 * TOGGLE_W - 2;
-    return OPTION_RIGHT - Width(OptionValue(option), FONT_SMALL) - (option == OPT_LOG ? 14 : 22);
+    return OPTION_RIGHT - Width(OptionValue(option), FONT_SMALL) - (OptionIsButton(option) ? 14 : 22);
 }
 
 static int OptionTabGroup(int tab, int place)
@@ -1300,13 +1452,22 @@ static int OptionTabGroup(int tab, int place)
     return -1;
 }
 
+static int OptionGroupCount(int tab)
+{
+    int count = 0;
+
+    while (OptionTabGroup(tab, count) >= 0)
+        count++;
+    return count;
+}
+
 static void DrawOptions(void)
 {
     static const char *const tabs[OPTION_TABS] = { "GENERAL", "BATTLE", "EXTRAS", "CHEATS" };
     static const char *const names[] = {
         "TEXT SPEED", "BATTLE SCENE", "BATTLE STYLE", "SOUND", "BUTTON MODE", "FRAME", "LOG AND TIMINGS"
     };
-    int tab = sOptionGroups[sNow.optionGroup].tab, count = 0, oy;
+    int tab = sOptionGroups[sNow.optionGroup].tab, count = OptionGroupCount(tab), oy;
 
     for (int i = 0; i < OPTION_TABS; i++)
     {
@@ -1316,8 +1477,6 @@ static void DrawOptions(void)
         oy = Plate(x, AREA_Y, OPTION_TAB_W, 18, live ? sEmerald : sLight, pressed ? PLATE_STATE_PRESSED : PLATE_STATE_NORMAL);
         TextIn(Ascii(tabs[i]), x, oy, OPTION_TAB_W, 18, FONT_SMALL, 'c', live ? &sWhite : &sInk, 3);
     }
-    while (OptionTabGroup(tab, count) >= 0)
-        count++;
     for (int i = 0; i < count; i++)
     {
         int w = (AREA_W - 2 * (count - 1)) / count, x = AREA_X + i * (w + 2), group = OptionTabGroup(tab, i);
@@ -1347,7 +1506,7 @@ static void DrawOptions(void)
                 TextIn(Ascii(j == 0 ? "OFF" : "ON"), x, oy, TOGGLE_W, OPTION_H - 4, FONT_SMALL, 'c', chosen ? &sWhite : &sGrey, 0);
             }
         }
-        else if (option == OPT_LOG)
+        else if (OptionIsButton(option))
         {
             oy = Plate(left, y + 2, OPTION_RIGHT - left, OPTION_H - 4, pressed ? sEmerald : sSlate,
                        pressed ? PLATE_STATE_PRESSED : PLATE_STATE_NORMAL);
@@ -1426,11 +1585,20 @@ static void DrawHeader(void)
     else
     {
         oy = PlateEx(TITLE_X, HEAD_Y, TITLE_W, HEAD_H, sLight, PLATE_STATE_NORMAL, TITLE_W - 10, 30);
-        if (sNow.page == PAGE_MAP && !sNow.window)
+        if (sNow.page == PAGE_MAP && sNow.wild && !sNow.window)
+            StringCopy(place, Ascii("WILD POK~MON"));
+        else if (sNow.page == PAGE_MAP && !sNow.window)
             GetMapNameGeneric(place, sNow.mapSection);
         else
             StringCopy(place, Ascii(names[sNow.page]));
-        TextIn(place, TITLE_X, oy, TITLE_W - 8, HEAD_H, FONT_NORMAL, 'l', &sInk, 7);
+        TextIn(place, TITLE_X, oy, TITLE_W - (sNow.repel != 0 ? 56 : 8), HEAD_H, FONT_NORMAL, 'l', &sInk, 7);
+        if (sNow.repel != 0)
+        {
+            /* The steps that the Repel still has. */
+            oy = Plate(TITLE_X + TITLE_W - 54, HEAD_Y, 54, HEAD_H, sLight, PLATE_STATE_NORMAL);
+            DrawItem(ITEM_REPEL, TITLE_X + TITLE_W - 42, oy + HEAD_H / 2, 1, false);
+            TextIn(Number("%u", sNow.repel, 0), TITLE_X + TITLE_W - 30, oy, 26, HEAD_H, FONT_NORMAL, 'c', &sGreen, 0);
+        }
     }
 
     oy = Plate(CLOCK_X, HEAD_Y, CLOCK_W, HEAD_H, sLight, PLATE_STATE_NORMAL);
@@ -1482,7 +1650,7 @@ static void DrawAll(void)
     else
         switch (sNow.page)
         {
-        case PAGE_MAP:    DrawMap();     break;
+        case PAGE_MAP:    if (sNow.wild) DrawWild(); else DrawMap(); break;
         case PAGE_PARTY:  DrawParty();   break;
         case PAGE_BAG:    DrawBag();     break;
         case PAGE_CARD:   DrawCard();    break;
@@ -1700,6 +1868,7 @@ static struct
     bool down, dragged;
     int startX, startY, x, y;
     int scrollX, scrollY; /* where the list or the map was */
+    int held;             /* steps on the item to give */
     int spot;
 } sFinger;
 
@@ -1730,11 +1899,15 @@ static int SpotAt(int x, int y)
     {
         if (x < TITLE_X)
             return sNow.registered != ITEM_NONE && sNow.free ? SPOT_ITEM : SPOT_NONE;
+        if (x < TITLE_X + TITLE_W)
+            return sNow.page == PAGE_MAP && Port_Extra(EXTRA_WILD_LIST) ? SPOT_TITLE : SPOT_NONE;
         return x >= RUN_X - 1 && sNow.hasShoes ? SPOT_RUN : SPOT_NONE;
     }
     switch (sNow.page)
     {
     case PAGE_MAP:
+        if (sNow.wild)
+            return Inside(x, y, WILD_X, AREA_Y, WILD_W, AREA_H) && sNow.wildPages > 1 ? SPOT_WILD : SPOT_NONE;
         if (Inside(x, y, ZOOM_X - 2, ZOOM_Y - 2, 28, 28) && sNow.mapKnown)
             return SPOT_ZOOM;
         return Inside(x, y, MAP_X, MAP_Y, MAP_W, MAP_H) && sNow.mapKnown ? SPOT_MAP : SPOT_NONE;
@@ -1770,7 +1943,11 @@ static int SpotAt(int x, int y)
         if (y < OPTION_GROUP_Y)
             return SPOT_TAB + max(0, min((x - AREA_X) / (OPTION_TAB_W + 2), OPTION_TABS - 1));
         if (y < OPTION_PANEL_Y)
-            return OptionTabGroup(sOptionGroups[sNow.optionGroup].tab, 1) >= 0 ? SPOT_GROUP + (x >= SCREEN_W / 2) : SPOT_NONE;
+        {
+            int count = OptionGroupCount(sOptionGroups[sNow.optionGroup].tab);
+
+            return count > 1 ? SPOT_GROUP + max(0, min((x - AREA_X) * count / AREA_W, count - 1)) : SPOT_NONE;
+        }
         y = (y - OPTION_PANEL_Y - 2) / OPTION_H;
         return y < sOptionGroups[sNow.optionGroup].count ? SPOT_OPTION + y : SPOT_NONE;
     }
@@ -1829,6 +2006,15 @@ static void Tap(int spot, int x, int y)
     }
     else if (spot == SPOT_MAP)
         TapMap(x, y);
+    else if (spot == SPOT_TITLE || spot == SPOT_WILD)
+    {
+        if (spot == SPOT_TITLE)
+            sNow.wild = !sNow.wild;
+        else
+            sNow.wildPage = (sNow.wildPage + 1) % sNow.wildPages;
+        GatherWild();
+        PlaySE(SE_SELECT);
+    }
     else if (spot == SPOT_POCKET_BACK)
         ChangePocket(-1);
     else if (spot == SPOT_POCKET_NEXT)
@@ -1847,7 +2033,7 @@ static void Tap(int spot, int x, int y)
         sNow.optionGroup = OptionTabGroup(spot - SPOT_TAB, 0);
         PlaySE(SE_SELECT);
     }
-    else if (spot >= SPOT_GROUP && spot < SPOT_GROUP + 2)
+    else if (spot >= SPOT_GROUP && spot < SPOT_GROUP + OPTION_GROUPS)
     {
         sNow.optionGroup = OptionTabGroup(sOptionGroups[sNow.optionGroup].tab, spot - SPOT_GROUP);
         PlaySE(SE_SELECT);
@@ -1861,6 +2047,14 @@ static void Tap(int spot, int x, int y)
         /* The left half of the control goes back. */
         if (option == OPT_LOG)
             sNow.log = TRUE;
+        else if (OptionIsButton(option))
+        {
+            if (sNow.free)
+                Extras_Act(option - OPT_EXTRA);
+            else
+                PlaySE(SE_FAILURE);
+            return;
+        }
         else if (sNow.free)
             ChangeOption(option, x < (OptionLeft(option) + OPTION_RIGHT) / 2 ? -1 : 1);
         PlaySE(SE_SELECT);
@@ -1886,6 +2080,7 @@ static void FollowFinger(void)
         sFinger.startX = x;
         sFinger.startY = y;
         sFinger.dragged = false;
+        sFinger.held = 0;
         sFinger.spot = SpotAt(x, y);
         sFinger.scrollX = sNow.viewX;
         sFinger.scrollY = sNow.page == PAGE_MAP ? sNow.viewY : sNow.itemScroll;
@@ -1905,7 +2100,14 @@ static void FollowFinger(void)
         else if (sFinger.dragged && sFinger.spot >= SPOT_ROW && sNow.page == PAGE_BAG)
             sNow.itemScroll = sFinger.scrollY + sFinger.startY - y;
     }
-    else if (sFinger.down && !sFinger.dragged && sFinger.spot != SPOT_NONE
+    /* Held on the item to give: on through the pocket. */
+    if (down && !sFinger.dragged && sFinger.spot >= SPOT_OPTION && sFinger.spot < SPOT_OPTION + OPTION_ROWS && sNow.free
+     && sOptionGroups[sNow.optionGroup].rows[sFinger.spot - SPOT_OPTION] == EXTRA(GIVE_ITEM) && ++sFinger.held > 30)
+    {
+        if (sFinger.held % 5 == 0)
+            ChangeOption(EXTRA(GIVE_ITEM), x < (OptionLeft(EXTRA(GIVE_ITEM)) + OPTION_RIGHT) / 2 ? -1 : 1);
+    }
+    else if (!down && sFinger.down && !sFinger.dragged && sFinger.held <= 30 && sFinger.spot != SPOT_NONE
           && SpotAt(sFinger.x, sFinger.y) == sFinger.spot)
         Tap(sFinger.spot, sFinger.x, sFinger.y);
     sFinger.down = down;
@@ -1970,6 +2172,7 @@ static void Gather(void)
     sNow.registered = gSaveBlock1Ptr->registeredItem < ITEMS_COUNT ? gSaveBlock1Ptr->registeredItem : ITEM_NONE;
     GatherTrainer();
     GatherMap();
+    GatherWild();
     if (sNow.page == PAGE_PARTY || sNow.page == PAGE_SAVE)
         GatherParty();
     else if (sNow.page == PAGE_BAG)

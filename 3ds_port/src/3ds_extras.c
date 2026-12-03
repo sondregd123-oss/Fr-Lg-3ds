@@ -18,7 +18,23 @@
 #include <string.h>
 
 #include "global.h"
+#include "battle.h"
+#include "characters.h"
+#include "data.h"
+#include "event_data.h"
+#include "item.h"
+#include "main.h"
 #include "overworld.h"
+#include "party_menu.h"
+#include "pokedex.h"
+#include "pokemon.h"
+#include "script_pokemon_util.h"
+#include "sound.h"
+#include "string_util.h"
+#include "constants/items.h"
+#include "constants/moves.h"
+#include "constants/pokedex.h"
+#include "constants/songs.h"
 #include "port_extras.h"
 #include "3ds_extras.h"
 #include "3ds_platform.h"
@@ -35,7 +51,13 @@ static const char *const sSpeeds[] = { "1X", "1.5X", "2X", "3X", "4X" };
 static const char *const sEncounterRates[] = { "NORMAL", "OFF", "1/4", "1/2", "2X" };
 static const char *const sShinyOdds[] = { "1/8192", "1/4096", "1/1024", "1/256", "1/64", "ALWAYS" };
 
+static const char *const sVisible[] = { "OFF", "FEW", "SOME", "MANY" };
+static const char *const sPockets[] = { "ITEMS", "KEY ITEMS", "POK~ BALLS", "TMS AND HMS", "BERRIES" };
+static const char *const sCounts[] = { "1", "5", "10", "50", "99" };
+static const char *const sGive[] = { "GIVE" }, *const sDo[] = { "DO IT" };
+
 #define VALUES(list) list, ARRAY_COUNT(list)
+#define ACTION(text) NULL, text, 0
 static const struct { const char *name, *key; const char *const *values; int count; } sExtras[EXTRA_COUNT] = {
     [EXTRA_DAY_NIGHT]      = { "DAY / NIGHT", "day_night", VALUES(sDayNight) },
     [EXTRA_CLOCK_SPEED]    = { "CLOCK SPEED", "clock_speed", VALUES(sClockSpeeds) },
@@ -51,6 +73,21 @@ static const struct { const char *name, *key; const char *const *values; int cou
     [EXTRA_SHINY_ODDS]     = { "SHINY ODDS", "shiny_odds", VALUES(sShinyOdds) },
     [EXTRA_ALWAYS_CATCH]   = { "ALWAYS CATCH", "always_catch", VALUES(sOffOn) },
     [EXTRA_INFINITE_MONEY] = { "INFINITE MONEY", "infinite_money", VALUES(sOffOn) },
+    [EXTRA_VISIBLE_WILD]   = { "VISIBLE WILD", "visible_wild", VALUES(sVisible) },
+    [EXTRA_IVS_EVS]        = { "IVS AND EVS", "ivs_evs", VALUES(sOffOn) },
+    [EXTRA_MOVE_SPLIT]     = { "PHYS/SPEC SPLIT", "move_split", VALUES(sOffOn) },
+    [EXTRA_WILD_LIST]      = { "AREA WILD LIST", "wild_list", VALUES(sOffOn) },
+    [EXTRA_REPEL_STEPS]    = { "REPEL STEPS", "repel_steps", VALUES(sOffOn) },
+    [EXTRA_INSTANT_VICTORY] = { "INSTANT VICTORY", "instant_victory", VALUES(sOffOn) },
+    [EXTRA_FAST_EGGS]      = { "FAST EGGS", "fast_eggs", VALUES(sOffOn) },
+    [EXTRA_GIVE_POCKET]    = { "POCKET", NULL, VALUES(sPockets) },
+    [EXTRA_GIVE_ITEM]      = { "ITEM", NULL, NULL, 1 }, /* as many as the pocket has */
+    [EXTRA_GIVE_COUNT]     = { "HOW MANY", NULL, VALUES(sCounts) },
+    [EXTRA_GIVE]           = { "PUT IN THE BAG", ACTION(sGive) },
+    [EXTRA_HEAL]           = { "HEAL THE PARTY", ACTION(sDo) },
+    [EXTRA_DEX_KANTO]      = { "FILL KANTO DEX", ACTION(sDo) },
+    [EXTRA_DEX_NATIONAL]   = { "OPEN NATIONAL DEX", ACTION(sDo) },
+    [EXTRA_DEX_FULL]       = { "FILL NATIONAL DEX", ACTION(sDo) },
 };
 
 /* The port's, not the game's: a soft reset leaves them. */
@@ -78,7 +115,7 @@ void Extras_Read(const char *path, const char *newPath)
     while (fgets(line, sizeof(line), file) != NULL)
         if (sscanf(line, "%23[a-z_]=%d", key, &value) == 2)
             for (int i = 0; i < EXTRA_COUNT; i++)
-                if (strcmp(key, sExtras[i].key) == 0 && value >= 0 && value < sExtras[i].count)
+                if (sExtras[i].key != NULL && strcmp(key, sExtras[i].key) == 0 && value >= 0 && value < sExtras[i].count)
                     sValues[i] = value;
     fclose(file);
     Apply();
@@ -97,7 +134,8 @@ static void Write(void)
     int length = 0;
 
     for (int i = 0; i < EXTRA_COUNT; i++)
-        length += snprintf(text + length, sizeof(text) - length, "%s=%d\n", sExtras[i].key, sValues[i]);
+        if (sExtras[i].key != NULL)
+            length += snprintf(text + length, sizeof(text) - length, "%s=%d\n", sExtras[i].key, sValues[i]);
     CtrPlatform_WriteText(Test_SavePath() == NULL ? SETTINGS_PATH : TEST_PATH, text);
 }
 
@@ -117,13 +155,104 @@ void Extras_Flush(void)
 void Extras_Set(int extra, int value)
 {
     sValues[extra] = value;
+    if (extra == EXTRA_GIVE_POCKET)
+        sValues[EXTRA_GIVE_ITEM] = 0;
+    if (sExtras[extra].key == NULL)
+        return;
     sUnsaved = SAVE_AFTER;
     Apply();
 }
 
+/* ── Things to do ─────────────────────────────────────────────────────────── */
+
+/* The nth item of the chosen pocket, and how many it has. */
+static u16 GiveItem(int n, int *count)
+{
+    u16 found = ITEM_NONE;
+
+    *count = 0;
+    for (u16 item = 1; item < ITEMS_COUNT; item++)
+    {
+        const u8 *name = ItemId_GetName(item);
+
+        if (ItemId_GetPocket(item) == sValues[EXTRA_GIVE_POCKET] + 1 && name[0] != CHAR_QUESTION_MARK && name[0] != EOS
+         && (*count)++ == n)
+            found = item;
+    }
+    return found;
+}
+
+const uint8_t *Extras_ItemName(void)
+{
+    static u8 name[ITEM_NAME_LENGTH + MOVE_NAME_LENGTH + 4];
+    int count;
+    u16 item = GiveItem(sValues[EXTRA_GIVE_ITEM], &count);
+    u8 *end = StringCopy(name, ItemId_GetName(item));
+
+    if (item >= ITEM_TM01 && item <= ITEM_HM08)
+    {
+        *end++ = CHAR_SPACE;
+        StringCopy(end, gMoveNames[ItemIdToBattleMoveId(item)]);
+    }
+    return name;
+}
+
+static bool Give(void)
+{
+    static const u8 counts[] = { 1, 5, 10, 50, 99 };
+    int count, quantity = counts[sValues[EXTRA_GIVE_COUNT]];
+    u16 item = GiveItem(sValues[EXTRA_GIVE_ITEM], &count);
+
+    if (item == ITEM_NONE)
+        return false;
+    /* One of each is all that the game ever gives. */
+    if (ItemId_GetPocket(item) == POCKET_KEY_ITEMS || item >= ITEM_HM01)
+    {
+        quantity = 1;
+        if (CheckBagHasItem(item, 1))
+            return false;
+    }
+    return AddBagItem(item, quantity);
+}
+
+static void FillPokedex(int last)
+{
+    for (int i = 1; i <= last; i++)
+    {
+        GetSetPokedexFlag(i, FLAG_SET_SEEN);
+        GetSetPokedexFlag(i, FLAG_SET_CAUGHT);
+    }
+}
+
+bool Extras_IsAction(int extra)
+{
+    return sExtras[extra].count == 0;
+}
+
+/* Only while the player walks about (3ds_bottom.c). The game keeps it when it is
+ * saved. */
+void Extras_Act(int extra)
+{
+    bool done = true;
+
+    switch (extra)
+    {
+    case EXTRA_GIVE:         done = Give(); break;
+    case EXTRA_HEAL:         HealPlayerParty(); break;
+    case EXTRA_DEX_KANTO:    FillPokedex(KANTO_DEX_COUNT); break;
+    case EXTRA_DEX_FULL:     FillPokedex(NATIONAL_DEX_COUNT); /* fall through */
+    case EXTRA_DEX_NATIONAL: EnableNationalPokedex(); break;
+    }
+    PlaySE(done ? SE_SUCCESS : SE_FAILURE);
+}
+
 int Extras_Count(int extra)
 {
-    return sExtras[extra].count;
+    int count = sExtras[extra].count;
+
+    if (extra == EXTRA_GIVE_ITEM)
+        GiveItem(0, &count);
+    return count;
 }
 
 const char *Extras_Name(int extra)
@@ -144,6 +273,16 @@ bool Extras_IsSwitch(int extra)
 int Port_Extra(int extra)
 {
     return sValues[extra];
+}
+
+#include "3ds_move_categories.inc"
+
+int Port_MoveCategory(int move, int type)
+{
+    /* Both sides of a link battle go by the same rules. */
+    if (sValues[EXTRA_MOVE_SPLIT] && !(gMain.inBattle && (gBattleTypeFlags & BATTLE_TYPE_LINK)))
+        return sMoveCategories[move];
+    return IS_TYPE_PHYSICAL(type) ? PORT_PHYSICAL : IS_TYPE_SPECIAL(type) ? PORT_SPECIAL : PORT_STATUS;
 }
 
 int Port_SoundDue(void)

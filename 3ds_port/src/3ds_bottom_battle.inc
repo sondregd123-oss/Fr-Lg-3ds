@@ -620,6 +620,12 @@ static void DrawMoves(void)
         Text(x + 12, oy + 56, number, FONT_SMALL, &sInk);
         TextRight(x + MOVE_W - 12, oy + 56, data->accuracy != 0 ? Number("ACC %u", data->accuracy, 0) : Ascii("ACC ---"),
                   FONT_SMALL, &sInk);
+        if (Port_Extra(EXTRA_MOVE_SPLIT))
+        {
+            static const char *const categories[] = { "PHYS", "SPEC", "STATUS" };
+
+            TextIn(Ascii(categories[Port_MoveCategory(move, data->type)]), x + 44, oy + 53, MOVE_W - 88, 16, FONT_SMALL, 'c', &sGreen, 0);
+        }
     }
     DrawBack();
 }

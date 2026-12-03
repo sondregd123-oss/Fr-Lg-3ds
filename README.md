@@ -9,8 +9,9 @@ and contributors.
 whole 400x240 top screen, where the GBA shows 240x160 of it; battles and menus are
 shown one and a half times their size. The bottom screen is a touch menu in the style
 of Emerald 3DS, in battles too. Optional, and off at
-first: day and night, a faster game, and extras such as TMs that are kept. See `3ds_port/README.md` for what works and what does
-not.
+first: day and night, a faster game, wild Pokémon that can be seen, the
+physical/special split, IVs and EVs, and more. See `3ds_port/README.md` for what
+works and what does not.
 
 This repository holds only the port: its patches to the decompilation, the
 3DS backend and the tools. It contains no game content.

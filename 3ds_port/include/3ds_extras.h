@@ -21,6 +21,11 @@ const char *Extras_Name(int extra);
 const char *Extras_Value(int extra);
 /* Whether it is OFF or ON. */
 bool Extras_IsSwitch(int extra);
+/* Whether it is something to do, and doing it. */
+bool Extras_IsAction(int extra);
+void Extras_Act(int extra);
+/* The chosen item's name, in the game's characters. */
+const uint8_t *Extras_ItemName(void);
 
 /* Minutes since midnight, as day and night go. */
 int Extras_Minute(void);
