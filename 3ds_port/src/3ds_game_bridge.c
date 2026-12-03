@@ -29,6 +29,7 @@
 #include "port_platform.h"
 #include "port_log.h"
 #include "3ds_bottom.h"
+#include "3ds_extras.h"
 #include "3ds_platform.h"
 #include "3ds_ppu.h"
 #include "3ds_test.h"
@@ -317,6 +318,7 @@ static void QuitIfClosed(void)
     if (CtrPlatform_BeginFrame() && !Test_WantsToQuit())
         return;
     Save_Flush();
+    Extras_Flush();
     CtrPlatform_Shutdown();
     exit(0);
 }
@@ -367,6 +369,7 @@ void VBlankIntrWait(void)
     Bottom_Step();
     sTimes[TIME_MENU] += CtrPlatform_Ticks() - t3;
     Save_Flush();
+    Extras_Step();
     Test_Step(CtrPlatform_TopPicture(), CTR_TOP_WIDTH * CTR_TOP_HEIGHT);
     sTimes[draw ? TIME_PICTURE : TIME_LINES] += t1 - t0;
     sTimes[TIME_COPY] += t2 - t1;
@@ -443,6 +446,7 @@ void CtrGame_Init(void)
         CtrPlatform_Fatal("song bundle missing (romfs:/sound)");
     Test_Init();
     Port_SaveInit();
+    Extras_Load();
 
     sDataAtStart = malloc(dataSize);
     if (sDataAtStart == NULL)

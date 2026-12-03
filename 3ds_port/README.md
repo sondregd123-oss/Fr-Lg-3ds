@@ -18,12 +18,14 @@ joined by the plain C calls in `include/3ds_platform.h`.
 | `compat/port_log.h` | `PORT_LOG` for game units |
 | `compat/port_touch.h` | where the game takes up what was tapped on the bottom screen |
 | `compat/port_wide.h` | where the game tells the wide field view what it draws |
+| `compat/port_extras.h` | the optional settings, as the game asks for them |
 | `src/main_3ds.c` | native: entry point, console, RomFS, the top screen, frame pacing, buttons |
 | `src/3ds_fault.c`, `include/3ds_fault.h` | native: lets a null access do nothing, as on the GBA (see below) |
 | `src/3ds_audio.c` | native: the mixer's frames to NDSP |
 | `src/3ds_game_bridge.c` | bridge: the emulated GBA's registers and BIOS gaps, the frame boundary (`VBlankIntrWait`), soft reset, entry into `AgbMain` |
 | `src/3ds_ppu.c`, `include/3ds_ppu.h` | the GBA picture, line by line, in software |
 | `src/3ds_wide.c`, `include/3ds_wide.h` | bridge: the world on the whole top screen (see below) |
+| `src/3ds_extras.c`, `include/3ds_extras.h` | bridge: the optional settings, the clock, the light of day and night |
 | `src/3ds_bottom.c`, `include/3ds_bottom.h` | bridge: the touch menu on the bottom screen (see below) |
 | `src/3ds_bottom_plate.inc`, `src/3ds_bottom_art.h`, `src/3ds_bottom_backdrop.bin` | its buttons, icons and backdrop, from Emerald 3DS |
 | `src/3ds_bottom_battle.inc`, `src/3ds_bottom_battle_art.bin`, `src/3ds_bottom_battle_backdrop.bin` | the battle's buttons, their pictures and their backdrop, from Emerald 3DS |
@@ -98,6 +100,22 @@ there (`patches/pokefirered/0007-battle-touch.patch`), so buttons and touch can 
 mixed. In a wild battle a ball can be thrown without opening the bag.
 `src/3ds_bottom_battle_backdrop.bin` and `src/3ds_bottom_battle_art.bin` are cut
 from what Emerald 3DS's `scripts/gen_battle_art.py` writes.
+
+## Optional settings
+
+OPTION > EXTRAS and OPTION > CHEATS. All are off until changed, and then the game
+is the GBA's. They are kept in `sdmc:/3ds/pokefirered/settings.txt`, apart from the
+save, and what they change in the game is `patches/pokefirered/0009-optional-settings.patch`.
+
+- DAY / NIGHT: the light outdoors, by the console's clock (AUTO) or always the same.
+  CLOCK SPEED makes AUTO's day shorter: at 60X it takes 24 minutes. Text, rooms,
+  caves and battles keep their colours, and windows and lamps don't light up.
+- SPEED: the game up to four times as fast, with its music at the usual speed.
+- RUN INDOORS, HMS WITHOUT MOVE (the badge and the HM in the TM case do: Cut, Rock
+  Smash, Strength, Surf, Waterfall; not Fly and Flash, which are used from the party
+  screen), REPEL PROMPT, INFINITE TMS, EXP FOR CATCHING, PARTY EXP SHARE, TRADE EVO
+  LV. 40 (while holding the item, if the trade takes one).
+- Cheats: WILD ENCOUNTERS, SHINY ODDS, ALWAYS CATCH, INFINITE MONEY.
 
 ## Saving
 

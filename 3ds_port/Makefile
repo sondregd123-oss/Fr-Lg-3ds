@@ -110,7 +110,7 @@ PORT_HEADERS := $(wildcard include/*.h compat/*.h src/*.h src/*.inc src/*.bin)
 
 # Bridge units: the port's own files that live on the game side of the
 # boundary (game flags and headers, C library only, no libctru).
-BRIDGE_SRCS := src/3ds_script_loader.c src/3ds_game_bridge.c src/3ds_save.c src/3ds_test.c src/3ds_bottom.c src/3ds_wide.c
+BRIDGE_SRCS := src/3ds_script_loader.c src/3ds_game_bridge.c src/3ds_save.c src/3ds_test.c src/3ds_bottom.c src/3ds_wide.c src/3ds_extras.c
 BRIDGE_OBJS := $(patsubst src/%.c,build/bridge/%.o,$(BRIDGE_SRCS))
 
 # Native units: libctru, -Werror, no game headers.

@@ -56,8 +56,16 @@ bool CtrPlatform_Touch(int *x, int *y);
  * it is now, which is also what is there until the first call. Only the
  * columns from `left` on are copied, `width` of them. */
 void CtrPlatform_ShowBottom(const uint16_t *canvas, int left, int width);
-/* The console's clock: minutes since midnight. */
-int CtrPlatform_MinuteOfDay(void);
+/* The console's clock: seconds since 1970, in its own time zone. */
+int64_t CtrPlatform_Seconds(void);
+/* How fast the game runs: half steps for each of the console's VBlanks, 2 for the
+ * GBA's speed. */
+void CtrPlatform_SetSpeed(int halves);
+/* Whether this step is one that a VBlank is waited for: all of them at the GBA's
+ * speed. The others are neither drawn nor heard. */
+bool CtrPlatform_StepCounts(void);
+/* Puts a text in place of a file, by and by: the card can take a second. */
+void CtrPlatform_WriteText(const char *path, const char *text);
 void CtrPlatform_Shutdown(void);
 
 /* Sound (3ds_audio.c). Init returns false, and the game runs silent, when NDSP

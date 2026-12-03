@@ -1,0 +1,700 @@
+FireRed 3DS change to pret/pokefirered ce6406d8c2eaf46d543c8a2606de0c3cb1951982:
+the optional settings of the EXTRAS and CHEATS pages.
+
+Each asks Port_Extra (3ds_port/compat/port_extras.h), which is 0 until the player
+changes the setting. Everything is behind PORTABLE, so the GBA build is unchanged.
+Adapted from Emerald 3DS's patches 0010 to 0013, 0016 to 0018, 0021 to 0023 and
+0027 (Zallax and contributors, CC BY-NC-SA 4.0). Changes: for FireRed; HMs without
+the move need the HM in the TM case too; another Repel can be of another kind.
+
+- main.c: the sound keeps its speed when the game runs faster.
+- bike.c: running indoors.
+- field_player_avatar.c, scrcmd.c: HMs without the move.
+- item_use.c, repel.inc, specials.inc: another Repel when one wears off.
+- party_menu.c: TMs that are kept.
+- battle_script_commands.c, battle_message.c, battle_string_ids.h,
+  battle_scripts_2.s: EXP for catching and for the whole party; every ball catches.
+- pokemon.c, evolution_scene.c: trade evolutions at level 40; shiny odds.
+- wild_encounter.c, money.c: how many wild Pokemon there are; money without end.
+
+diff --git a/data/battle_scripts_2.s b/data/battle_scripts_2.s
+index 6f41e3c..34af5df 100644
+--- a/data/battle_scripts_2.s
++++ b/data/battle_scripts_2.s
+@@ -75,6 +75,10 @@ BattleScript_SuccessBallThrow::
+ 	incrementgamestat GAME_STAT_POKEMON_CAPTURES
+ BattleScript_SafariNoIncGameStat::
+ 	printstring STRINGID_GOTCHAPKMNCAUGHT
++	.ifdef PORTABLE
++	setbyte sGIVEEXP_STATE, 0
++	getexp BS_TARGET
++	.endif
+ 	trysetcaughtmondexflags BattleScript_CaughtPokemonSkipNewDex
+ 	printstring STRINGID_PKMNDATAADDEDTODEX
+ 	waitstate
+diff --git a/data/scripts/repel.inc b/data/scripts/repel.inc
+index 97bf963..1fc2c53 100644
+--- a/data/scripts/repel.inc
++++ b/data/scripts/repel.inc
+@@ -1,6 +1,33 @@
+ EventScript_RepelWoreOff::
++	.ifdef PORTABLE
++	@ Repel prompt: another one of those in the bag?
++	special ShouldOfferAnotherRepel
++	goto_if_eq VAR_RESULT, FALSE, EventScript_RepelWoreOffOnly
++	lockall
++	msgbox Text_RepelWoreOff
++	bufferitemname STR_VAR_1, VAR_0x8004
++	msgbox Text_UseAnotherRepel, MSGBOX_YESNO
++	goto_if_eq VAR_RESULT, NO, EventScript_RepelWoreOffDone
++	special UseAnotherRepel
++	playse SE_REPEL
++	msgbox Text_UsedAnotherRepel
++EventScript_RepelWoreOffDone:
++	releaseall
++	end
++
++EventScript_RepelWoreOffOnly:
++	.endif
+ 	msgbox Text_RepelWoreOff, MSGBOX_SIGN
+ 	end
+ 
+ Text_RepelWoreOff::
+ 	.string "REPEL's effect wore off…$"
++	.ifdef PORTABLE
++
++Text_UseAnotherRepel:
++	.string "Use another {STR_VAR_1}?$"
++
++Text_UsedAnotherRepel:
++	.string "{PLAYER} used the\n"
++	.string "{STR_VAR_1}.$"
++	.endif
+diff --git a/data/specials.inc b/data/specials.inc
+index d880bf6..6c957b2 100644
+--- a/data/specials.inc
++++ b/data/specials.inc
+@@ -452,4 +452,8 @@ gSpecials::
+ 	def_special UpdateLoreleiDollCollection
+ 	def_special LoopWingFlapSound
+ 	def_special CreateEnemyEventMon
++	.ifdef PORTABLE
++	def_special ShouldOfferAnotherRepel
++	def_special UseAnotherRepel
++	.endif
+ gSpecialsEnd::
+diff --git a/include/constants/battle_string_ids.h b/include/constants/battle_string_ids.h
+index 24cc01c..4acc33c 100644
+--- a/include/constants/battle_string_ids.h
++++ b/include/constants/battle_string_ids.h
+@@ -385,7 +385,13 @@
+ #define STRINGID_TRAINER1MON2COMEBACK 384
+ #define STRINGID_TRAINER1MON1AND2COMEBACK 385
+ 
++#ifdef PORTABLE
++#define STRINGID_PKMNTEAMGAINEDEXP 386
++
++#define BATTLESTRINGS_COUNT     387
++#else
+ #define BATTLESTRINGS_COUNT     386
++#endif
+ 
+ // This is the string id that gBattleStringsTable starts with.
+ // String ids before this (e.g. STRINGID_INTROMSG) are not in the table,
+diff --git a/src/battle_message.c b/src/battle_message.c
+index a6392be..531c358 100644
+--- a/src/battle_message.c
++++ b/src/battle_message.c
+@@ -51,6 +51,9 @@ static const u8 sText_Trainer1RecallPkmn2[] = _("{B_TRAINER1_NAME}: {B_OPPONENT_
+ static const u8 sText_Trainer1RecallBoth[] = _("{B_TRAINER1_NAME}: {B_OPPONENT_MON1_NAME} and\n{B_OPPONENT_MON2_NAME}, come back!");
+ static const u8 sText_Trainer2WinText[] = _("{B_TRAINER2_WIN_TEXT}");
+ static const u8 sText_PkmnGainedEXP[] = _("{B_BUFF1} gained{B_BUFF2}\n{B_BUFF3} EXP. Points!\p");
++#ifdef PORTABLE
++static const u8 sText_PkmnTeamGainedEXP[] = _("The rest of your team gained\nEXP. Points!\p");
++#endif
+ static const u8 sText_EmptyString4[] = _("");
+ static const u8 sText_ABoosted[] = _(" a boosted");
+ static const u8 sText_PkmnGrewToLv[] = _("{B_BUFF1} grew to\nLV. {B_BUFF2}!{WAIT_SE}\p");
+@@ -517,6 +520,9 @@ const u8 gText_HowDissapointing[] = _("OAK: Hm…\nHow disappointing…\pIf you
+ const u8 *const gBattleStringsTable[BATTLESTRINGS_COUNT - BATTLESTRINGS_TABLE_START] = {
+     [STRINGID_TRAINER1LOSETEXT - BATTLESTRINGS_TABLE_START]              = sText_Trainer1LoseText,
+     [STRINGID_PKMNGAINEDEXP - BATTLESTRINGS_TABLE_START]                 = sText_PkmnGainedEXP,
++#ifdef PORTABLE
++    [STRINGID_PKMNTEAMGAINEDEXP - BATTLESTRINGS_TABLE_START]             = sText_PkmnTeamGainedEXP,
++#endif
+     [STRINGID_PKMNGREWTOLV - BATTLESTRINGS_TABLE_START]                  = sText_PkmnGrewToLv,
+     [STRINGID_PKMNLEARNEDMOVE - BATTLESTRINGS_TABLE_START]               = sText_PkmnLearnedMove,
+     [STRINGID_TRYTOLEARNMOVE1 - BATTLESTRINGS_TABLE_START]               = sText_TryToLearnMove1,
+diff --git a/src/battle_script_commands.c b/src/battle_script_commands.c
+index 60fe330..82bbdef 100644
+--- a/src/battle_script_commands.c
++++ b/src/battle_script_commands.c
+@@ -1,4 +1,7 @@
+ #include "global.h"
++#ifdef PORTABLE
++#include "port_extras.h"
++#endif
+ #include "gflib.h"
+ #include "item.h"
+ #include "util.h"
+@@ -3113,6 +3116,12 @@ static void Cmd_jumpiftype(void)
+         gBattlescriptCurrInstr += 7;
+ }
+ 
++#ifdef PORTABLE
++// EXP Share for the whole party, as in the later games: all of it for who fought,
++// half for each of the rest, who gain under one line. A held one adds nothing.
++static EWRAM_DATA bool8 sTeamExpShown = FALSE;
++#endif
++
+ static void Cmd_getexp(void)
+ {
+     u16 item;
+@@ -3137,8 +3146,21 @@ static void Cmd_getexp(void)
+         {
+             gBattleScripting.getexpState = 6; // goto last case
+         }
++#ifdef PORTABLE
++        // EXP for catching: the script of a caught Pokemon asks too, and it still
++        // has its HP then.
++        else if (gBattleMons[gBattlerFainted].hp != 0 && !Port_Extra(EXTRA_EXP_CATCH))
++        {
++            gBattleScripting.getexpState = 6;
++        }
++#endif
+         else
+         {
++#ifdef PORTABLE
++            // The catch has its own music.
++            if (gBattleMons[gBattlerFainted].hp != 0)
++                gBattleStruct->wildVictorySong = 1;
++#endif
+             gBattleScripting.getexpState++;
+             gBattleStruct->givenExpMons |= gBitTable[gBattlerPartyIndexes[gBattlerFainted]];
+         }
+@@ -3168,6 +3190,14 @@ static void Cmd_getexp(void)
+ 
+             calculatedExp = gSpeciesInfo[gBattleMons[gBattlerFainted].species].expYield * gBattleMons[gBattlerFainted].level / 7;
+ 
++#ifdef PORTABLE
++            if (Port_Extra(EXTRA_EXP_SHARE))
++            {
++                *exp = calculatedExp != 0 ? calculatedExp : 1;
++                gExpShareExp = calculatedExp > 1 ? calculatedExp / 2 : 1;
++            }
++            else
++#endif
+             if (viaExpShare) // at least one mon is getting exp via exp share
+             {
+                 *exp = SAFE_DIV(calculatedExp / 2, viaSentIn);
+@@ -3189,6 +3219,9 @@ static void Cmd_getexp(void)
+             gBattleScripting.getexpState++;
+             gBattleStruct->expGetterMonId = 0;
+             gBattleStruct->sentInPokes = sentIn;
++#ifdef PORTABLE
++            sTeamExpShown = FALSE;
++#endif
+         }
+         // fall through
+     case 2: // set exp value to the poke in expgetter_id and print message
+@@ -3201,7 +3234,16 @@ static void Cmd_getexp(void)
+             else
+                 holdEffect = ItemId_GetHoldEffect(item);
+ 
++#ifdef PORTABLE
++            // All but eggs and the fainted.
++            if (Port_Extra(EXTRA_EXP_SHARE)
++             ? (GetMonData(&gPlayerParty[gBattleStruct->expGetterMonId], MON_DATA_SPECIES) == SPECIES_NONE
++                || GetMonData(&gPlayerParty[gBattleStruct->expGetterMonId], MON_DATA_IS_EGG)
++                || GetMonData(&gPlayerParty[gBattleStruct->expGetterMonId], MON_DATA_HP) == 0)
++             : (holdEffect != HOLD_EFFECT_EXP_SHARE && !(gBattleStruct->sentInPokes & 1)))
++#else
+             if (holdEffect != HOLD_EFFECT_EXP_SHARE && !(gBattleStruct->sentInPokes & 1))
++#endif
+             {
+                 *(&gBattleStruct->sentInPokes) >>= 1;
+                 gBattleScripting.getexpState = 5;
+@@ -3230,6 +3272,14 @@ static void Cmd_getexp(void)
+                     else
+                         gBattleMoveDamage = 0;
+ 
++#ifdef PORTABLE
++                    if (Port_Extra(EXTRA_EXP_SHARE))
++                    {
++                        if (!(gBattleStruct->sentInPokes & 1))
++                            gBattleMoveDamage = gExpShareExp;
++                    }
++                    else
++#endif
+                     if (holdEffect == HOLD_EFFECT_EXP_SHARE)
+                         gBattleMoveDamage += gExpShareExp;
+                     if (holdEffect == HOLD_EFFECT_LUCKY_EGG)
+@@ -3270,6 +3320,15 @@ static void Cmd_getexp(void)
+                     PREPARE_STRING_BUFFER(gBattleTextBuff2, i);
+                     PREPARE_WORD_NUMBER_BUFFER(gBattleTextBuff3, 5, gBattleMoveDamage);
+ 
++#ifdef PORTABLE
++                    if (Port_Extra(EXTRA_EXP_SHARE) && !(gBattleStruct->sentInPokes & 1))
++                    {
++                        if (!sTeamExpShown)
++                            PrepareStringBattle(STRINGID_PKMNTEAMGAINEDEXP, gBattleStruct->expGetterBattlerId);
++                        sTeamExpShown = TRUE;
++                    }
++                    else
++#endif
+                     PrepareStringBattle(STRINGID_PKMNGAINEDEXP, gBattleStruct->expGetterBattlerId);
+                     MonGainEVs(&gPlayerParty[gBattleStruct->expGetterMonId], gBattleMons[gBattlerFainted].species);
+                 }
+@@ -9587,6 +9646,11 @@ static void Cmd_handleballthrow(void)
+             }
+         }
+ 
++#ifdef PORTABLE
++        // Always catch. A trainer's Pokemon never gets here.
++        if (Port_Extra(EXTRA_ALWAYS_CATCH))
++            odds = 255;
++#endif
+         if (odds > 254) // mon caught
+         {
+             BtlController_EmitBallThrowAnim(BUFFER_A, BALL_3_SHAKES_SUCCESS);
+diff --git a/src/bike.c b/src/bike.c
+index be9cd8e..15de043 100644
+--- a/src/bike.c
++++ b/src/bike.c
+@@ -1,4 +1,7 @@
+ #include "global.h"
++#ifdef PORTABLE
++#include "port_extras.h"
++#endif
+ #include "bike.h"
+ #include "field_player_avatar.h"
+ #include "metatile_behavior.h"
+@@ -252,7 +255,12 @@ bool8 RS_IsRunningDisallowed(u8 r0)
+ 
+ bool32 IsRunningDisallowed(u8 metatileBehavior)
+ {
++#ifdef PORTABLE
++    // Run indoors: the map no longer forbids it, the tiles that do still do.
++    if (!gMapHeader.allowRunning && !Port_Extra(EXTRA_RUN_INDOORS))
++#else
+     if (!gMapHeader.allowRunning)
++#endif
+         return TRUE;
+     if (MetatileBehaviorForbidsBiking(metatileBehavior) != TRUE)
+         return FALSE;
+diff --git a/src/evolution_scene.c b/src/evolution_scene.c
+index 442aa15..9e10ec5 100644
+--- a/src/evolution_scene.c
++++ b/src/evolution_scene.c
+@@ -1,4 +1,7 @@
+ #include "global.h"
++#ifdef PORTABLE
++#include "port_extras.h"
++#endif
+ #include "gflib.h"
+ #include "battle.h"
+ #include "battle_message.h"
+@@ -776,6 +779,23 @@ static void Task_EvolutionScene(u8 taskId)
+             BattlePutTextOnWindow(gStringVar4, B_WIN_MSG);
+             PlayBGM(MUS_EVOLVED);
+             gTasks[taskId].tState++;
++#ifdef PORTABLE
++            // A trade evolution by level (pokemon.c) uses up its item, as a trade does.
++            {
++                u16 item = GetMonData(mon, MON_DATA_HELD_ITEM, NULL);
++                const struct Evolution *evolution = gEvolutionTable[gTasks[taskId].tPreEvoSpecies];
++                s32 i;
++
++                for (i = 0; i < EVOS_PER_MON; i++)
++                    if (evolution[i].method == EVO_TRADE_ITEM && evolution[i].param == item
++                     && evolution[i].targetSpecies == gTasks[taskId].tPostEvoSpecies)
++                    {
++                        item = ITEM_NONE;
++                        SetMonData(mon, MON_DATA_HELD_ITEM, &item);
++                        break;
++                    }
++            }
++#endif
+             SetMonData(mon, MON_DATA_SPECIES, (void *)(&gTasks[taskId].tPostEvoSpecies));
+             CalculateMonStats(mon);
+             EvolutionRenameMon(mon, gTasks[taskId].tPreEvoSpecies, gTasks[taskId].tPostEvoSpecies);
+diff --git a/src/field_player_avatar.c b/src/field_player_avatar.c
+index ef086dd..e39a7d2 100644
+--- a/src/field_player_avatar.c
++++ b/src/field_player_avatar.c
+@@ -1,4 +1,9 @@
+ #include "global.h"
++#ifdef PORTABLE
++#include "port_extras.h"
++#include "item.h"
++#include "constants/items.h"
++#endif
+ #include "gflib.h"
+ #include "bike.h"
+ #include "event_data.h"
+@@ -1193,6 +1198,11 @@ bool8 PartyHasMonWithSurf(void)
+                 break;
+             if (MonKnowsMove(&gPlayerParty[i], MOVE_SURF))
+                 return TRUE;
++#ifdef PORTABLE
++            // HMs without the move: the caller has looked for the badge.
++            if (Port_Extra(EXTRA_FIELD_HMS) && CheckBagHasItem(ITEM_HM03, 1) && !GetMonData(&gPlayerParty[i], MON_DATA_IS_EGG))
++                return TRUE;
++#endif
+         }
+     }
+     return FALSE;
+diff --git a/src/item_use.c b/src/item_use.c
+index 954f482..f701977 100644
+--- a/src/item_use.c
++++ b/src/item_use.c
+@@ -1,4 +1,7 @@
+ #include "global.h"
++#ifdef PORTABLE
++#include "port_extras.h"
++#endif
+ #include "gflib.h"
+ #include "battle.h"
+ #include "berry_pouch.h"
+@@ -60,6 +63,9 @@ static void InitBerryPouchFromBattle(void);
+ static void InitTeachyTvFromBag(void);
+ static void Task_InitTeachyTvFromField(u8 taskId);
+ static void Task_UseRepel(u8 taskId);
++#ifdef PORTABLE
++static EWRAM_DATA u16 sLastRepel = ITEM_NONE;
++#endif
+ static void RemoveUsedItem(void);
+ static void Task_UsedBlackWhiteFlute(u8 taskId);
+ static void ItemUseOnFieldCB_EscapeRope(u8 taskId);
+@@ -565,11 +571,39 @@ static void Task_UseRepel(u8 taskId)
+     {
+         ItemUse_SetQuestLogEvent(QL_EVENT_USED_ITEM, NULL, gSpecialVar_ItemId, 0xFFFF);
+         VarSet(VAR_REPEL_STEP_COUNT, ItemId_GetHoldEffectParam(gSpecialVar_ItemId));
++#ifdef PORTABLE
++        sLastRepel = gSpecialVar_ItemId;
++#endif
+         RemoveUsedItem();
+         DisplayItemMessageInBag(taskId, FONT_NORMAL, gStringVar4, Task_ReturnToBagFromContextMenu);
+     }
+ }
+ 
++#ifdef PORTABLE
++// Repel prompt (data/scripts/repel.inc): another of the last kind used, or of those
++// in the bag.
++void ShouldOfferAnotherRepel(void)
++{
++    static const u16 sRepels[] = { ITEM_REPEL, ITEM_SUPER_REPEL, ITEM_MAX_REPEL };
++    u32 i;
++
++    gSpecialVar_0x8004 = sLastRepel;
++    gSpecialVar_Result = Port_Extra(EXTRA_REPEL_PROMPT) && sLastRepel != ITEM_NONE && CheckBagHasItem(sLastRepel, 1);
++    for (i = 0; i < ARRAY_COUNT(sRepels) && Port_Extra(EXTRA_REPEL_PROMPT) && !gSpecialVar_Result; i++)
++    {
++        gSpecialVar_0x8004 = sRepels[i];
++        gSpecialVar_Result = CheckBagHasItem(sRepels[i], 1);
++    }
++}
++
++void UseAnotherRepel(void)
++{
++    sLastRepel = gSpecialVar_0x8004;
++    VarSet(VAR_REPEL_STEP_COUNT, ItemId_GetHoldEffectParam(sLastRepel));
++    RemoveBagItem(sLastRepel, 1);
++}
++#endif
++
+ static void RemoveUsedItem(void)
+ {
+     RemoveBagItem(gSpecialVar_ItemId, 1);
+diff --git a/src/main.c b/src/main.c
+index 2b61fb1..cbb1c41 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -1,4 +1,7 @@
+ #include "global.h"
++#ifdef PORTABLE
++#include "port_extras.h"
++#endif
+ #include "gflib.h"
+ #include "link.h"
+ #include "link_rfu.h"
+@@ -417,6 +420,9 @@ static void VBlankIntr(void)
+ 
+ #if !defined(NDEBUG) || REVISION >= 0xA
+     sVcountBeforeSound = REG_VCOUNT;
++#endif
++#ifdef PORTABLE
++    if (Port_SoundDue())
+ #endif
+     m4aSoundMain();
+ #if !defined(NDEBUG) || REVISION >= 0xA
+@@ -450,6 +456,9 @@ static void VCountIntr(void)
+ {
+ #if !defined(NDEBUG) || REVISION >= 0xA
+     sVcountAtIntr = REG_VCOUNT;
++#endif
++#ifdef PORTABLE
++    if (Port_SoundDue())
+ #endif
+     m4aSoundVSync();
+     INTR_CHECK |= INTR_FLAG_VCOUNT;
+diff --git a/src/money.c b/src/money.c
+index 4a9a4f4..32f1b02 100644
+--- a/src/money.c
++++ b/src/money.c
+@@ -1,4 +1,7 @@
+ #include "global.h"
++#ifdef PORTABLE
++#include "port_extras.h"
++#endif
+ #include "gflib.h"
+ #include "event_data.h"
+ #include "menu.h"
+@@ -11,6 +14,11 @@ EWRAM_DATA static u8 sMoneyBoxWindowId = 0;
+ 
+ u32 GetMoney(u32 *moneyPtr)
+ {
++#ifdef PORTABLE
++    // Infinite money: the player's is back at the most whenever it is read.
++    if (moneyPtr == &gSaveBlock1Ptr->money && Port_Extra(EXTRA_INFINITE_MONEY))
++        *moneyPtr = 999999 ^ gSaveBlock2Ptr->encryptionKey;
++#endif
+     return *moneyPtr ^ gSaveBlock2Ptr->encryptionKey;
+ }
+ 
+diff --git a/src/party_menu.c b/src/party_menu.c
+index ff43f54..6213f9d 100644
+--- a/src/party_menu.c
++++ b/src/party_menu.c
+@@ -1,4 +1,7 @@
+ #include "global.h"
++#ifdef PORTABLE
++#include "port_extras.h"
++#endif
+ #include "gflib.h"
+ #include "battle.h"
+ #include "battle_anim.h"
+@@ -4288,7 +4291,12 @@ static void CB2_UseItem(void)
+     {
+         GiveMoveToMon(&gPlayerParty[gPartyMenu.slotId], ItemIdToBattleMoveId(gSpecialVar_ItemId));
+         AdjustFriendship(&gPlayerParty[gPartyMenu.slotId], FRIENDSHIP_EVENT_LEARN_TMHM);
++#ifdef PORTABLE
++        // Infinite TMs: they are kept, as HMs are.
++        if (gSpecialVar_ItemId < ITEM_HM01 && !Port_Extra(EXTRA_INFINITE_TMS))
++#else
+         if (gSpecialVar_ItemId < ITEM_HM01)
++#endif
+             RemoveBagItem(gSpecialVar_ItemId, 1);
+         SetMainCallback2(gPartyMenu.exitCallback);
+     }
+@@ -4308,7 +4316,12 @@ static void CB2_UseTMHMAfterForgettingMove(void)
+         SetMonMoveSlot(mon, ItemIdToBattleMoveId(gSpecialVar_ItemId), moveIdx);
+         AdjustFriendship(mon, FRIENDSHIP_EVENT_LEARN_TMHM);
+         ItemUse_SetQuestLogEvent(QL_EVENT_USED_ITEM, mon, gSpecialVar_ItemId, move);
++#ifdef PORTABLE
++        // Infinite TMs: they are kept, as HMs are.
++        if (gSpecialVar_ItemId < ITEM_HM01 && !Port_Extra(EXTRA_INFINITE_TMS))
++#else
+         if (gSpecialVar_ItemId < ITEM_HM01)
++#endif
+             RemoveBagItem(gSpecialVar_ItemId, 1);
+         SetMainCallback2(gPartyMenu.exitCallback);
+     }
+@@ -4812,7 +4825,11 @@ static void Task_LearnedMove(u8 taskId)
+     if (learnMoveMethod == LEARN_VIA_TMHM)
+     {
+         AdjustFriendship(mon, FRIENDSHIP_EVENT_LEARN_TMHM);
++#ifdef PORTABLE
++        if (item < ITEM_HM01 && !Port_Extra(EXTRA_INFINITE_TMS))
++#else
+         if (item < ITEM_HM01)
++#endif
+             RemoveBagItem(item, 1);
+     }
+     GetMonNickname(mon, gStringVar1);
+diff --git a/src/pokemon.c b/src/pokemon.c
+index 66a5c3d..e1054e9 100644
+--- a/src/pokemon.c
++++ b/src/pokemon.c
+@@ -1,6 +1,9 @@
+ #define IS_POKEMON_C
+ 
+ #include "global.h"
++#ifdef PORTABLE
++#include "port_extras.h"
++#endif
+ #include "gflib.h"
+ #include "random.h"
+ #include "text.h"
+@@ -1763,6 +1766,25 @@ void CreateMon(struct Pokemon *mon, u16 species, u8 level, u8 fixedIV, u8 hasFix
+     CalculateMonStats(mon);
+ }
+ 
++#ifdef PORTABLE
++// Shiny odds: a new Pokemon of the player's has its personality rolled up to this
++// many times until it is shiny, 0: for as long as it takes.
++static bool8 RollForShinyAgain(u16 *rolls, u32 personality)
++{
++    static const u8 sRolls[] = { 1, 2, 8, 32, 128, 0 };
++    const u8 *id = gSaveBlock2Ptr->playerTrainerId;
++
++    if (*rolls == 0)
++        *rolls = 1;
++    else
++        (*rolls)++;
++    if (Port_Extra(EXTRA_SHINY_ODDS) == 0
++     || ((id[0] | id[1] << 8) ^ (id[2] | id[3] << 8) ^ (personality >> 16) ^ (personality & 0xFFFF)) < SHINY_ODDS)
++        return FALSE;
++    return sRolls[Port_Extra(EXTRA_SHINY_ODDS)] == 0 || *rolls <= sRolls[Port_Extra(EXTRA_SHINY_ODDS)] - 1;
++}
++#endif
++
+ void CreateBoxMon(struct BoxPokemon *boxMon, u16 species, u8 level, u8 fixedIV, u8 hasFixedPersonality, u32 fixedPersonality, u8 otIdType, u32 fixedOtId)
+ {
+     u8 speciesName[POKEMON_NAME_LENGTH + 1];
+@@ -1776,6 +1798,15 @@ void CreateBoxMon(struct BoxPokemon *boxMon, u16 species, u8 level, u8 fixedIV,
+         personality = fixedPersonality;
+     else
+         personality = Random32();
++#ifdef PORTABLE
++    if (!hasFixedPersonality && otIdType == OT_ID_PLAYER_ID)
++    {
++        u16 rolls = 0;
++
++        while (RollForShinyAgain(&rolls, personality))
++            personality = Random32();
++    }
++#endif
+ 
+     SetBoxMonData(boxMon, MON_DATA_PERSONALITY, &personality);
+ 
+@@ -1870,6 +1901,20 @@ void CreateMonWithNature(struct Pokemon *mon, u16 species, u8 level, u8 fixedIV,
+         personality = Random32();
+     }
+     while (nature != GetNatureFromPersonality(personality));
++#ifdef PORTABLE
++    {
++        u16 rolls = 0;
++
++        while (RollForShinyAgain(&rolls, personality))
++        {
++            do
++            {
++                personality = Random32();
++            }
++            while (nature != GetNatureFromPersonality(personality));
++        }
++    }
++#endif
+ 
+     CreateMon(mon, species, level, fixedIV, TRUE, personality, OT_ID_PLAYER_ID, 0);
+ }
+@@ -5108,6 +5153,18 @@ u16 GetEvolutionTargetSpecies(struct Pokemon *mon, u8 type, u16 evolutionItem)
+                 if (gEvolutionTable[species][i].param <= beauty)
+                     targetSpecies = gEvolutionTable[species][i].targetSpecies;
+                 break;
++#ifdef PORTABLE
++            // Trade evolutions at level 40. The item goes when the evolution is
++            // over (evolution_scene.c): it can still be stopped.
++            case EVO_TRADE:
++                if (Port_Extra(EXTRA_TRADE_EVO) && level >= 40)
++                    targetSpecies = gEvolutionTable[species][i].targetSpecies;
++                break;
++            case EVO_TRADE_ITEM:
++                if (Port_Extra(EXTRA_TRADE_EVO) && level >= 40 && gEvolutionTable[species][i].param == heldItem)
++                    targetSpecies = gEvolutionTable[species][i].targetSpecies;
++                break;
++#endif
+             }
+         }
+         break;
+diff --git a/src/scrcmd.c b/src/scrcmd.c
+index 97b695e..64419ac 100644
+--- a/src/scrcmd.c
++++ b/src/scrcmd.c
+@@ -1,4 +1,7 @@
+ #include "global.h"
++#ifdef PORTABLE
++#include "port_extras.h"
++#endif
+ #include "gflib.h"
+ #include "script.h"
+ #include "mystery_event_script.h"
+@@ -1774,6 +1777,34 @@ bool8 ScrCmd_setmonmove(struct ScriptContext * ctx)
+     return FALSE;
+ }
+ 
++#ifdef PORTABLE
++// HMs without the move: the badge, which the scripts look for, and the HM in the
++// TM case do. The Pokemon shown using it is the first that could learn it, or else
++// the first in the party. PARTY_SIZE if the move takes one that knows it.
++static u8 GetFieldHmUser(u16 moveId)
++{
++    u8 i, first = PARTY_SIZE;
++    u16 item;
++
++    for (item = ITEM_HM01; item <= ITEM_HM08 && ItemIdToBattleMoveId(item) != moveId; item++)
++        ;
++    if (!Port_Extra(EXTRA_FIELD_HMS) || item > ITEM_HM08 || !CheckBagHasItem(item, 1))
++        return PARTY_SIZE;
++    for (i = 0; i < PARTY_SIZE; i++)
++    {
++        if (!GetMonData(&gPlayerParty[i], MON_DATA_SPECIES, NULL))
++            break;
++        if (GetMonData(&gPlayerParty[i], MON_DATA_IS_EGG))
++            continue;
++        if (first == PARTY_SIZE)
++            first = i;
++        if (CanMonLearnTMHM(&gPlayerParty[i], item - ITEM_TM01))
++            return i;
++    }
++    return first;
++}
++#endif
++
+ bool8 ScrCmd_checkpartymove(struct ScriptContext * ctx)
+ {
+     u8 i;
+@@ -1792,6 +1823,14 @@ bool8 ScrCmd_checkpartymove(struct ScriptContext * ctx)
+             break;
+         }
+     }
++#ifdef PORTABLE
++    if (gSpecialVar_Result == PARTY_SIZE)
++    {
++        gSpecialVar_Result = GetFieldHmUser(moveId);
++        if (gSpecialVar_Result != PARTY_SIZE)
++            gSpecialVar_0x8004 = GetMonData(&gPlayerParty[gSpecialVar_Result], MON_DATA_SPECIES, NULL);
++    }
++#endif
+     return FALSE;
+ }
+ 
+diff --git a/src/wild_encounter.c b/src/wild_encounter.c
+index fa358c0..b817b70 100644
+--- a/src/wild_encounter.c
++++ b/src/wild_encounter.c
+@@ -1,4 +1,7 @@
+ #include "global.h"
++#ifdef PORTABLE
++#include "port_extras.h"
++#endif
+ #include "random.h"
+ #include "wild_encounter.h"
+ #include "event_data.h"
+@@ -326,6 +329,15 @@ static bool8 DoWildEncounterRateTest(u32 encounterRate, bool8 ignoreAbility)
+             break;
+         }
+     }
++#ifdef PORTABLE
++    // Wild encounters, on foot and surfing. Rock Smash, rods and set ones stay.
++    if (!ignoreAbility)
++    {
++        static const u8 sPercent[] = { 100, 0, 25, 50, 200 };
++
++        encounterRate = encounterRate * sPercent[Port_Extra(EXTRA_ENCOUNTER_RATE)] / 100;
++    }
++#endif
+     if (encounterRate > MAX_ENCOUNTER_RATE)
+         encounterRate = MAX_ENCOUNTER_RATE;
+     return DoWildEncounterRateDiceRoll(encounterRate);

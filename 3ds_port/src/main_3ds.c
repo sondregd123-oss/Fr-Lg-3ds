@@ -134,9 +134,81 @@ void CtrPlatform_ShowBottom(const uint16_t *canvas, int left, int width)
     GSPGPU_FlushDataCache(fb + start, size);
 }
 
-int CtrPlatform_MinuteOfDay(void)
+int64_t CtrPlatform_Seconds(void)
 {
-    return (int)(time(NULL) / 60 % (24 * 60));
+    return time(NULL);
+}
+
+/* ── Small files ──────────────────────────────────────────────────────────── */
+/* A thread writes them, waiting for the card while the game runs. */
+static Thread sWriter;
+static LightLock sWriterLock;
+static char sWriterPath[80], sWriterText[1024];
+static bool sWriterHasText, sWriterRuns;
+
+static void WriteTexts(void *unused)
+{
+    static char path[sizeof(sWriterPath)], newPath[sizeof(sWriterPath) + 4], text[sizeof(sWriterText)];
+    FILE *file;
+
+    (void)unused;
+    for (;;)
+    {
+        bool written;
+
+        LightLock_Lock(&sWriterLock);
+        if (!sWriterHasText)
+        {
+            sWriterRuns = false;
+            LightLock_Unlock(&sWriterLock);
+            return;
+        }
+        strcpy(path, sWriterPath);
+        strcpy(text, sWriterText);
+        sWriterHasText = false;
+        LightLock_Unlock(&sWriterLock);
+
+        /* Whole before it takes the old one's place. */
+        snprintf(newPath, sizeof(newPath), "%s.new", path);
+        file = fopen(newPath, "w");
+        if (file == NULL)
+            continue;
+        written = fputs(text, file) >= 0;
+        written = fclose(file) == 0 && written;
+        if (written)
+        {
+            remove(path);
+            rename(newPath, path);
+        }
+    }
+}
+
+static void WaitForWriter(void)
+{
+    if (sWriter == NULL)
+        return;
+    threadJoin(sWriter, U64_MAX);
+    threadFree(sWriter);
+    sWriter = NULL;
+}
+
+void CtrPlatform_WriteText(const char *path, const char *text)
+{
+    bool runs;
+
+    LightLock_Lock(&sWriterLock);
+    snprintf(sWriterPath, sizeof(sWriterPath), "%s", path);
+    snprintf(sWriterText, sizeof(sWriterText), "%s", text);
+    sWriterHasText = true;
+    runs = sWriterRuns;
+    sWriterRuns = true;
+    LightLock_Unlock(&sWriterLock);
+    if (runs)
+        return;
+    WaitForWriter();
+    sWriter = threadCreate(WriteTexts, NULL, 16 * 1024, 0x31, -2, false);
+    if (sWriter == NULL)
+        WriteTexts(NULL);
 }
 
 bool CtrPlatform_Touch(int *x, int *y)
@@ -185,6 +257,7 @@ bool CtrPlatform_Init(void)
      * unless asked; this asks for 804 MHz and the cache (no effect on an Old
      * 3DS). As Emerald 3DS does. */
     osSetSpeedupEnable(true);
+    LightLock_Init(&sWriterLock);
     gfxInitDefault();
     InitTopScreen();
     InitBottomScreen();
@@ -219,6 +292,22 @@ static const u32 *sMainStack;
 static u32 sStepsDone;
 static u32 sSkipped;
 
+/* At more than the GBA's speed only some steps are owed to a VBlank; what is left
+ * over of one is kept, in halves. */
+static int sSpeed = 2, sOver;
+
+void CtrPlatform_SetSpeed(int halves)
+{
+    if (halves != sSpeed)
+        sOver = 0;
+    sSpeed = halves;
+}
+
+bool CtrPlatform_StepCounts(void)
+{
+    return sOver + 2 >= sSpeed;
+}
+
 static void OnVBlank(void *unused)
 {
     (void)unused;
@@ -230,6 +319,8 @@ static void OnVBlank(void *unused)
 
 bool CtrPlatform_ShouldDraw(void)
 {
+    if (!CtrPlatform_StepCounts())
+        return false;
     if ((s32)(sVBlanks - sStepsDone) > 0 && sSkipped < MAX_SKIPPED)
     {
         sSkipped++;
@@ -261,6 +352,12 @@ void CtrPlatform_EndFrame(bool drawn)
         gfxSwapBuffers();
     }
     ReportFaults();
+    if (!CtrPlatform_StepCounts())
+    {
+        sOver += 2;
+        return;
+    }
+    sOver += 2 - sSpeed;
     sStepsDone++;
     while ((s32)(sVBlanks - sStepsDone) < 0)
         gspWaitForVBlank();
@@ -287,6 +384,7 @@ uint16_t CtrPlatform_GbaKeys(void)
 
 void CtrPlatform_Shutdown(void)
 {
+    WaitForWriter();
     gspSetEventCallback(GSPGPU_EVENT_VBlank0, NULL, NULL, false);
     CtrAudio_Shutdown();
     if (sRomfs)

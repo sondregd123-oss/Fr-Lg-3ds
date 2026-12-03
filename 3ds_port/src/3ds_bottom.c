@@ -77,7 +77,9 @@
 #include "port_touch.h"
 #include "3ds_bottom.h"
 #include "3ds_bottom_art.h"
+#include "3ds_extras.h"
 #include "3ds_platform.h"
+#include "port_extras.h"
 #include "3ds_test.h"
 
 /* The game's malloc.h renames these to its own heap. */
@@ -485,7 +487,7 @@ enum
     SPOT_POCKET_NEXT,
     SPOT_LOG,
     SPOT_TAB,                               /* + tab of the options */
-    SPOT_GROUP = SPOT_TAB + 2,              /* + place in the tab */
+    SPOT_GROUP = SPOT_TAB + 4,              /* + place in the tab */
     SPOT_MON = SPOT_GROUP + 2,              /* + party slot */
     SPOT_OPTION = SPOT_MON + PARTY_SIZE,    /* + row */
     SPOT_ACTION = SPOT_OPTION + 8,          /* + FIGHT, BAG, POKeMON, RUN */
@@ -561,6 +563,7 @@ struct Shown
     u32 money;
     u8 name[PLAYER_NAME_LENGTH + 1];
     u8 options[6];
+    u8 extras[EXTRA_COUNT];
     u8 optionGroup;
 
     /* The back of the card. */
@@ -1189,18 +1192,23 @@ static void DrawSave(void)
 
 /* ── Options ──────────────────────────────────────────────────────────────── */
 
-enum { OPT_TEXT_SPEED, OPT_SCENE, OPT_STYLE, OPT_SOUND, OPT_BUTTONS, OPT_FRAME, OPT_COUNT, OPT_LOG = OPT_COUNT };
+enum { OPT_TEXT_SPEED, OPT_SCENE, OPT_STYLE, OPT_SOUND, OPT_BUTTONS, OPT_FRAME, OPT_COUNT, OPT_LOG = OPT_COUNT, OPT_EXTRA };
 static const u8 sOptionValues[OPT_COUNT] = { 3, 2, 2, 2, 3, 10 };
 
-/* The rows in groups, the first two groups on the first tab. */
-#define OPTION_ROWS 4
+/* The rows in groups, one or two to a tab. OPT_EXTRA + one of port_extras.h is
+ * a setting of the port's own. */
+#define OPTION_ROWS 5
+#define EXTRA(name) (OPT_EXTRA + EXTRA_##name)
 static const struct { const char *name; u8 tab, count, rows[OPTION_ROWS]; } sOptionGroups[] = {
     { "INTERFACE", 0, 4, { OPT_TEXT_SPEED, OPT_FRAME, OPT_BUTTONS, OPT_SOUND } },
     { "SYSTEM", 0, 1, { OPT_LOG } },
     { "SCENE", 1, 2, { OPT_SCENE, OPT_STYLE } },
+    { "WORLD", 2, 5, { EXTRA(DAY_NIGHT), EXTRA(CLOCK_SPEED), EXTRA(RUN_INDOORS), EXTRA(FIELD_HMS), EXTRA(REPEL_PROMPT) } },
+    { "PLAY", 2, 5, { EXTRA(SPEED), EXTRA(INFINITE_TMS), EXTRA(EXP_CATCH), EXTRA(EXP_SHARE), EXTRA(TRADE_EVO) } },
+    { "CHEATS", 3, 4, { EXTRA(ENCOUNTER_RATE), EXTRA(SHINY_ODDS), EXTRA(ALWAYS_CATCH), EXTRA(INFINITE_MONEY) } },
 };
-#define OPTION_TABS   2
-#define OPTION_TAB_W  ((AREA_W - 2) / 2)
+#define OPTION_TABS   4
+#define OPTION_TAB_W  ((AREA_W - 2 * (OPTION_TABS - 1)) / OPTION_TABS)
 #define OPTION_GROUP_Y (AREA_Y + 20)
 #define OPTION_PANEL_Y (AREA_Y + 38)
 #define OPTION_PANEL_H (AREA_H - 38)
@@ -1217,13 +1225,24 @@ static void GatherOptions(void)
     sNow.options[OPT_SOUND] = gSaveBlock2Ptr->optionsSound;
     sNow.options[OPT_BUTTONS] = gSaveBlock2Ptr->optionsButtonMode;
     sNow.options[OPT_FRAME] = gSaveBlock2Ptr->optionsWindowFrameType;
+    for (int i = 0; i < EXTRA_COUNT; i++)
+        sNow.extras[i] = Port_Extra(i);
 }
 
 /* What the game's option menu does with its choices when it closes. */
 static void ChangeOption(int option, int by)
 {
-    int value = (sNow.options[option] + by + sOptionValues[option]) % sOptionValues[option];
+    int value;
 
+    if (option >= OPT_EXTRA)
+    {
+        int extra = option - OPT_EXTRA, count = Extras_Count(extra);
+
+        Extras_Set(extra, (sNow.extras[extra] + by + count) % count);
+        GatherOptions();
+        return;
+    }
+    value = (sNow.options[option] + by + sOptionValues[option]) % sOptionValues[option];
     switch (option)
     {
     case OPT_TEXT_SPEED: gSaveBlock2Ptr->optionsTextSpeed = value; break;
@@ -1247,15 +1266,28 @@ static const u8 *OptionValue(int option)
 
     if (option == OPT_LOG)
         return Ascii("SHOW");
+    if (option >= OPT_EXTRA)
+        return Ascii(Extras_Value(option - OPT_EXTRA));
     if (option == OPT_FRAME)
         return Number("TYPE%u", sNow.options[option] + 1, 0);
     return Ascii(values[option][sNow.options[option] % sOptionValues[option]]);
 }
 
+/* Whether a row is OFF | ON, and then which. */
+static bool OptionIsSwitch(int option)
+{
+    return option == OPT_SCENE || (option >= OPT_EXTRA && Extras_IsSwitch(option - OPT_EXTRA));
+}
+
+static bool OptionIsOn(int option)
+{
+    return option == OPT_SCENE ? sNow.options[option] == 0 : sNow.extras[option - OPT_EXTRA] != 0;
+}
+
 /* Where a row's control starts. */
 static int OptionLeft(int option)
 {
-    if (option == OPT_SCENE)
+    if (OptionIsSwitch(option))
         return OPTION_RIGHT - 2 * TOGGLE_W - 2;
     return OPTION_RIGHT - Width(OptionValue(option), FONT_SMALL) - (option == OPT_LOG ? 14 : 22);
 }
@@ -1270,7 +1302,7 @@ static int OptionTabGroup(int tab, int place)
 
 static void DrawOptions(void)
 {
-    static const char *const tabs[OPTION_TABS] = { "GENERAL", "BATTLE" };
+    static const char *const tabs[OPTION_TABS] = { "GENERAL", "BATTLE", "EXTRAS", "CHEATS" };
     static const char *const names[] = {
         "TEXT SPEED", "BATTLE SCENE", "BATTLE STYLE", "SOUND", "BUTTON MODE", "FRAME", "LOG AND TIMINGS"
     };
@@ -1304,12 +1336,12 @@ static void DrawOptions(void)
             Fill(AREA_X + 8, y, AREA_W - 16, 1, RULE);
         if (pressed)
             Fill(AREA_X + 4, y + 1, AREA_W - 8, OPTION_H - 1, PackRgb(sGroupOff.r, sGroupOff.g, sGroupOff.b));
-        if (option == OPT_SCENE)
+        if (OptionIsSwitch(option))
         {
             for (int j = 0; j < 2; j++)
             {
                 int x = left + j * (TOGGLE_W + 2);
-                bool chosen = (j == 0) == (sNow.options[option] != 0);
+                bool chosen = (j != 0) == OptionIsOn(option);
 
                 oy = chosen ? Plate(x, y + 2, TOGGLE_W, OPTION_H - 4, sEmerald, PLATE_STATE_NORMAL) : y + 2;
                 TextIn(Ascii(j == 0 ? "OFF" : "ON"), x, oy, TOGGLE_W, OPTION_H - 4, FONT_SMALL, 'c', chosen ? &sWhite : &sGrey, 0);
@@ -1327,7 +1359,7 @@ static void DrawOptions(void)
             Arrow(left + 1, y + OPTION_H / 2 - 3, -1, sGreen.ink);
             Arrow(OPTION_RIGHT - 5, y + OPTION_H / 2 - 3, 1, sGreen.ink);
         }
-        TextIn(Ascii(names[option]), AREA_X + 2, y, left - AREA_X - 4, OPTION_H, FONT_SMALL, 'l', &sInk, 6);
+        TextIn(Ascii(option >= OPT_EXTRA ? Extras_Name(option - OPT_EXTRA) : names[option]), AREA_X + 2, y, left - AREA_X - 4, OPTION_H, FONT_SMALL, 'l', &sInk, 6);
     }
 }
 
@@ -1736,9 +1768,9 @@ static int SpotAt(int x, int y)
         return sNow.free && sNow.canSave ? SPOT_YES : SPOT_NONE;
     case PAGE_OPTION:
         if (y < OPTION_GROUP_Y)
-            return SPOT_TAB + (x >= SCREEN_W / 2);
+            return SPOT_TAB + max(0, min((x - AREA_X) / (OPTION_TAB_W + 2), OPTION_TABS - 1));
         if (y < OPTION_PANEL_Y)
-            return sOptionGroups[sNow.optionGroup].tab == 0 ? SPOT_GROUP + (x >= SCREEN_W / 2) : SPOT_NONE;
+            return OptionTabGroup(sOptionGroups[sNow.optionGroup].tab, 1) >= 0 ? SPOT_GROUP + (x >= SCREEN_W / 2) : SPOT_NONE;
         y = (y - OPTION_PANEL_Y - 2) / OPTION_H;
         return y < sOptionGroups[sNow.optionGroup].count ? SPOT_OPTION + y : SPOT_NONE;
     }
@@ -1817,7 +1849,7 @@ static void Tap(int spot, int x, int y)
     }
     else if (spot >= SPOT_GROUP && spot < SPOT_GROUP + 2)
     {
-        sNow.optionGroup = OptionTabGroup(0, spot - SPOT_GROUP);
+        sNow.optionGroup = OptionTabGroup(sOptionGroups[sNow.optionGroup].tab, spot - SPOT_GROUP);
         PlaySE(SE_SELECT);
     }
     else if (spot >= SPOT_MON && spot < SPOT_MON + PARTY_SIZE)
@@ -1923,7 +1955,7 @@ static void Gather(void)
         return;
     sNow.window = sTop.state == TOP_HELD && sTop.left;
     sNow.run = sRunChosen;
-    sNow.minute = CtrPlatform_MinuteOfDay();
+    sNow.minute = Extras_Minute();
     sNow.free = sTop.state == TOP_LIVE && sStep - sLastAsked < FREE_STEPS && !ArePlayerFieldControlsLocked();
     if (sTop.state == TOP_LIVE && FuncIsActiveTask(Task_StartMenuHandleInput) && sStep - sLastAsked < 2)
         sNow.free = TRUE;

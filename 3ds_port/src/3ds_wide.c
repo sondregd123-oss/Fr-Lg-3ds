@@ -43,6 +43,7 @@
 #include "palette.h"
 #include "sprite.h"
 
+#include "3ds_extras.h"
 #include "3ds_platform.h"
 #include "3ds_wide.h"
 #include "port_wide.h"
@@ -103,6 +104,7 @@ static int sNextBank;
 #define COLORS (256 + BANKS * BANK_PALETTES * 16)
 static u16 sColors[COLORS]; /* the screen's RGB565 */
 static u16 sGbaColors[COLORS];
+static u16 sSpriteColors[256]; /* the world's, in the light of the hour */
 
 static u16 ToScreen(unsigned color)
 {
@@ -1179,7 +1181,8 @@ static void DrawSprites(unsigned priority)
         s.tile = oam[2] & 0x3FF;
         s.is4bpp = !(attr0 & 0x2000);
         s.seeThrough = mode == 1;
-        s.palette = (const u16 *)PLTT + 256 + (s.is4bpp ? (oam[2] >> 12) * 16 : 0);
+        s.palette = sEntries[i].kind == SPRITE_SCREEN ? (const u16 *)PLTT + 256 : sSpriteColors;
+        s.palette += s.is4bpp ? (oam[2] >> 12) * 16 : 0;
         for (int c = 0; c < 16; c++)
             s.colors[c] = ToScreen(s.palette[c]);
         if (sEntries[i].kind == SPRITE_FOG)
@@ -1250,6 +1253,28 @@ static void FadeBanks(void)
     }
 }
 
+static unsigned InLight(unsigned color, u8 light[3][32])
+{
+    return light[0][color & 31] | light[1][color >> 5 & 31] << 5 | light[2][color >> 10 & 31] << 10;
+}
+
+/* Day and night, on the world and not on the text. */
+static void LightColors(int count)
+{
+    u8 light[3][32];
+
+    memcpy(sSpriteColors, (const u16 *)PLTT + 256, sizeof(sSpriteColors));
+    if (!Extras_Light(light))
+        return;
+    for (int i = 0; i < count; i++)
+    {
+        sGbaColors[i] = InLight(sGbaColors[i], light);
+        sColors[i] = ToScreen(sGbaColors[i]);
+    }
+    for (int i = 0; i < 256; i++)
+        sSpriteColors[i] = InLight(sSpriteColors[i], light);
+}
+
 static void TakeColors(void)
 {
     bool banks = false;
@@ -1263,6 +1288,7 @@ static void TakeColors(void)
         banks |= sPlaces[p].bank != 0;
     if (banks)
         FadeBanks();
+    LightColors(banks ? COLORS : 256);
 }
 
 /* ── All of it ────────────────────────────────────────────────────────────── */
